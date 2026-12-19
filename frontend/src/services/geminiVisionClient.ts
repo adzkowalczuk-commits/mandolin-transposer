@@ -128,54 +128,38 @@ export function fileToBase64(file: File): Promise<string> {
 
 export const GEMINI_SCORE_RESPONSE_SCHEMA = {
   type: "OBJECT",
-  required: ["title", "measures"],
+  required: [
+    "title",
+    "tempo_bpm",
+    "time_signature_num",
+    "time_signature_den",
+    "tuning",
+    "capo",
+    "notes_source",
+    "warnings",
+    "measures",
+  ],
   properties: {
     title: { type: "STRING" },
-    artist: { type: "STRING", nullable: true },
+    tempo_bpm: { type: "NUMBER", nullable: true },
+    time_signature_num: { type: "INTEGER" },
+    time_signature_den: { type: "INTEGER" },
     tuning: {
       type: "STRING",
       enum: ["standard", "drop_d", "dadgad", "eb"],
     },
     capo: { type: "INTEGER" },
-    tempo_bpm: { type: "NUMBER", nullable: true },
+    notes_source: {
+      type: "STRING",
+      enum: ["tab", "notation", "mixed"],
+    },
+    warnings: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
     measures: {
       type: "ARRAY",
-      items: {
-        type: "OBJECT",
-        required: ["number", "time_signature", "events"],
-        properties: {
-          number: { type: "INTEGER" },
-          time_signature: {
-            type: "ARRAY",
-            items: { type: "INTEGER" },
-          },
-          events: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              required: ["offset_beats", "duration_beats", "is_rest", "notes"],
-              properties: {
-                offset_beats: { type: "NUMBER" },
-                duration_beats: { type: "NUMBER" },
-                is_rest: { type: "BOOLEAN" },
-                chord_symbol: { type: "STRING", nullable: true },
-                notes: {
-                  type: "ARRAY",
-                  items: {
-                    type: "OBJECT",
-                    properties: {
-                      string_1_to_6: { type: "INTEGER", nullable: true },
-                      fret: { type: "INTEGER", nullable: true },
-                      midi_pitch: { type: "INTEGER", nullable: true },
-                      technique: { type: "STRING", nullable: true },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      items: { type: "STRING" },
     },
   },
 } as const;
@@ -183,14 +167,19 @@ export const GEMINI_SCORE_RESPONSE_SCHEMA = {
 function buildExtractionPrompt(scanHint?: string): string {
   const base = [
     "You are an expert guitar sheet-music and tablature optical music recognition (OMR) transcriber.",
-    "Carefully read the attached PDF or sheet-music image and extract the guitar part into the exact JSON schema.",
-    "Rules:",
-    "1. If 6-string guitar TAB is present, prioritize exact `string_1_to_6` (1 = highest E4 string, 6 = lowest E2 string) and `fret` (0..24) for every note.",
-    "2. If only standard musical notation (treble clef) is present without TAB, provide exact `midi_pitch` (0..127, sounding guitar pitch; note guitar treble clef sounds one octave lower than written) and set `string_1_to_6` and `fret` to null.",
-    "3. Include chord symbols (e.g., G, C, D, Em, G7, D/F#) on the beat event where they appear.",
-    "4. Detect tuning (`standard`, `drop_d`, `dadgad`, or `eb`), capo fret (`0..12`), tempo_bpm, and each measure's `[numerator, denominator]` time_signature.",
-    "5. Keep `offset_beats` (0-based within each measure) and `duration_beats` (> 0) rhythmically accurate in quarter-note beats.",
-    "6. For techniques, use only `hammer_on`, `pull_off`, `slide`, `bend`, `mute`, or null.",
+    "Read the attached PDF or sheet-music image and extract the guitar part into the compact JSON schema.",
+    "",
+    "Strict Rules:",
+    "1. Prioritize 6-string guitar TAB + chord symbols + stem rhythms. Skip vocal melody and lyric staves unless no guitar staff exists.",
+    "2. Output `measures` as an array of compact strings (one string per measure, in chronological order starting at measure 1).",
+    "3. Each measure string contains semicolon-separated beats in the exact format: `<duration>|<chord>|<notes>`",
+    "   - `<duration>`: beat length as a decimal number (`1`, `0.5`, `1.5`, `2`, `0.25`, `4`).",
+    "   - `<chord>`: chord symbol on that beat (e.g. `G`, `Em7`, `C/G`), or leave empty between the pipes (`||`).",
+    "   - `<notes>`: `R` for a rest; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard-notation-only fallback (sounding guitar MIDI pitch, e.g. `m55,m62`).",
+    '4. Example measure string: "1|G|3:4,1:3;0.5||3:5,1:5;0.5||3:7,1:7;1|C|5:3,4:2,3:0,2:1;1||R"',
+    '   Example with techniques: "0.5|Em|6:0,5:2,4:2;0.5||2:5h;0.5||2:7p;0.5||2:5s;2||R"',
+    '   Example standard-notation fallback: "1|G|m55,m59,m62;1||m64;2||R"',
+    "5. Set `tuning` (`standard`, `drop_d`, `dadgad`, or `eb`), `capo` (`0..12`), `time_signature_num`, `time_signature_den`, `tempo_bpm`, `notes_source` (`tab`, `notation`, or `mixed`), and any `warnings`.",
   ];
   const hint = scanHint?.trim();
   if (hint) {
@@ -209,6 +198,91 @@ interface GeminiGenerateContentResponse {
   error?: {
     message?: string;
     status?: string;
+  };
+}
+
+/**
+ * Attempt to salvage complete compact measure strings from a truncated Gemini JSON payload.
+ * Returns null if zero complete measure strings can be recovered.
+ */
+export function recoverTruncatedGeminiJson(rawText: string): Record<string, unknown> | null {
+  const measuresKeyMatch = /"measures"\s*:\s*\[/.exec(rawText);
+  if (!measuresKeyMatch) return null;
+
+  const startIdx = measuresKeyMatch.index + measuresKeyMatch[0].length;
+  const recoveredMeasures: string[] = [];
+
+  // Scan JSON string literals inside the measures array until we hit end-of-array or truncation
+  let i = startIdx;
+  const len = rawText.length;
+  while (i < len) {
+    // Skip whitespace and commas
+    while (i < len && /[\s,]/.test(rawText[i])) i += 1;
+    if (i >= len || rawText[i] === "]") break;
+    if (rawText[i] !== '"') break;
+
+    const strStart = i;
+    i += 1;
+    let escaped = false;
+    let closed = false;
+    while (i < len) {
+      const ch = rawText[i];
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        closed = true;
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+
+    if (!closed) break; // Truncated mid-string; stop and keep all prior complete measures
+
+    const literal = rawText.slice(strStart, i);
+    try {
+      const decoded = JSON.parse(literal);
+      if (typeof decoded === "string" && decoded.trim()) {
+        recoveredMeasures.push(decoded);
+      }
+    } catch {
+      break;
+    }
+  }
+
+  if (recoveredMeasures.length === 0) return null;
+
+  const prefix = rawText.slice(0, measuresKeyMatch.index);
+  const extractStr = (key: string): string | undefined => {
+    const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(prefix);
+    if (!m) return undefined;
+    try {
+      return JSON.parse(`"${m[1]}"`) as string;
+    } catch {
+      return m[1];
+    }
+  };
+  const extractNum = (key: string): number | undefined => {
+    const m = new RegExp(`"${key}"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`).exec(prefix);
+    return m ? Number(m[1]) : undefined;
+  };
+
+  const warnings: string[] = [
+    `Output reached token limit; recovered the first ${recoveredMeasures.length} complete measures`,
+  ];
+
+  return {
+    title: extractStr("title") ?? "Scanned Guitar Score",
+    tempo_bpm: extractNum("tempo_bpm") ?? null,
+    time_signature_num: extractNum("time_signature_num") ?? 4,
+    time_signature_den: extractNum("time_signature_den") ?? 4,
+    tuning: extractStr("tuning") ?? "standard",
+    capo: extractNum("capo") ?? 0,
+    notes_source: extractStr("notes_source") ?? "tab",
+    warnings,
+    measures: recoveredMeasures,
   };
 }
 
@@ -287,7 +361,10 @@ export async function extractScoreWithGemini(
           responseMimeType: "application/json",
           responseSchema: GEMINI_SCORE_RESPONSE_SCHEMA,
           temperature: 0.1,
-          maxOutputTokens: 16384,
+          maxOutputTokens: 65536,
+          thinkingConfig: {
+            thinkingLevel: "low",
+          },
         },
       }),
     });
@@ -353,11 +430,32 @@ export async function extractScoreWithGemini(
 
   try {
     const parsed: unknown = JSON.parse(rawText);
+    if (
+      candidate?.finishReason === "MAX_TOKENS" &&
+      parsed &&
+      typeof parsed === "object" &&
+      Array.isArray((parsed as { measures?: unknown[] }).measures)
+    ) {
+      const obj = parsed as { measures: unknown[]; warnings?: unknown[] };
+      const existingWarnings = Array.isArray(obj.warnings)
+        ? obj.warnings.filter((w): w is string => typeof w === "string")
+        : [];
+      obj.warnings = [
+        ...existingWarnings,
+        `Output reached token limit; recovered the first ${obj.measures.length} complete measures`,
+      ];
+    }
     return parsed;
   } catch {
+    // Graceful partial-truncation recovery
+    const recovered = recoverTruncatedGeminiJson(rawText);
+    if (recovered !== null) {
+      return recovered;
+    }
+
     const reason =
       candidate?.finishReason === "MAX_TOKENS"
-        ? "Response hit the output token limit and was truncated."
+        ? "Response hit the output token limit before any complete measures were produced."
         : "Response was not valid JSON.";
     throw new GeminiVisionError(
       "TRUNCATED_JSON",

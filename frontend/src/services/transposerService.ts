@@ -8,7 +8,10 @@ import { exportAsciiMandolin } from "../exporters/asciiMando";
 import { exportMusicxmlMandolin } from "../exporters/musicxmlMando";
 import { inspectAlphaTabBytes, parseAlphaTabBytes } from "../parsers/alphaTabParser";
 import { parseAsciiGuitarTab } from "../parsers/asciiTab";
-import { parseGeminiScoreJson } from "../parsers/geminiScoreParser";
+import {
+  extractGeminiWarnings,
+  parseGeminiScoreJson,
+} from "../parsers/geminiScoreParser";
 import { inspectMidiBytes, parseMidiBytes } from "../parsers/midiParser";
 import {
   extractScoreWithGemini,
@@ -174,6 +177,24 @@ export async function transposePdfWithGemini(params: {
   });
   const fallbackTitle = params.file.name.replace(/\.[^.]+$/, "") || "Scanned Guitar Score";
   const scoreIr = parseGeminiScoreJson(rawScore, fallbackTitle);
-  return transposeScoreLocal(scoreIr, params.config);
+  const geminiWarnings = extractGeminiWarnings(rawScore);
+  const result = transposeScoreLocal(scoreIr, params.config);
+
+  if (geminiWarnings.length === 0) {
+    return result;
+  }
+
+  const mergedWarnings = Array.from(
+    new Set([...geminiWarnings, ...result.transposed_score.summary_warnings]),
+  );
+  const updatedTransposed = {
+    ...result.transposed_score,
+    summary_warnings: mergedWarnings,
+  };
+  return {
+    ...result,
+    transposed_score: updatedTransposed,
+    ascii_tab: exportAsciiMandolin(updatedTransposed),
+  };
 }
 
