@@ -1,17 +1,23 @@
 [project]
 name = "mandolin-transposer"
 version = "0.1.0"
-description = "Deterministic Guitar-to-8-String-Mandolin transposer core (Phases 1 & 2)."
+description = "Deterministic Guitar-to-8-String-Mandolin transposer."
 readme = "PLAN.md"
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.7,<3.0",
     "numpy>=1.26",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "music21>=9.1",
+    "PyGuitarPro>=0.9.3",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "httpx>=0.27",
 ]
 
 [tool.pytest.ini_options]
