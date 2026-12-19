@@ -47,17 +47,39 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
     const api = apiRef.current;
     if (!api || !musicxml) return;
 
-    // Detect <lyric> tags and inspect max lyric phrase length
-    const lyricMatches = Array.from(
-      musicxml.matchAll(/<lyric[^>]*>\s*<text>([^<]*)<\/text>\s*<\/lyric>/g),
+    // Compute measure-level lyric density so words on adjacent beats never collide
+    const measureMatches = Array.from(
+      musicxml.matchAll(/<measure\b[^>]*>([\s\S]*?)<\/measure>/g),
     );
-    if (lyricMatches.length > 0) {
-      const maxLyricLen = lyricMatches.reduce(
-        (max, m) => Math.max(max, m[1].trim().length),
+    let totalLyricTags = 0;
+    let maxCharsPerMeasure = 0;
+    let maxLyricsPerMeasure = 0;
+
+    for (const mm of measureMatches) {
+      const lyricMatches = Array.from(
+        mm[1].matchAll(/<lyric[^>]*>\s*<text>([^<]*)<\/text>\s*<\/lyric>/g),
+      );
+      if (lyricMatches.length === 0) continue;
+      totalLyricTags += lyricMatches.length;
+      maxLyricsPerMeasure = Math.max(maxLyricsPerMeasure, lyricMatches.length);
+      const measureChars = lyricMatches.reduce(
+        (sum, lm) => sum + lm[1].replace(/&(?:amp|lt|gt|quot|apos);/g, "x").trim().length,
         0,
       );
-      api.settings.display.barsPerRow = maxLyricLen > 24 ? 3 : 4;
-      api.settings.display.stretchForce = 1.25;
+      maxCharsPerMeasure = Math.max(maxCharsPerMeasure, measureChars);
+    }
+
+    if (totalLyricTags > 0) {
+      if (maxCharsPerMeasure > 28 || maxLyricsPerMeasure >= 3) {
+        api.settings.display.barsPerRow = 2;
+        api.settings.display.stretchForce = 1.35;
+      } else if (maxCharsPerMeasure > 16 || maxLyricsPerMeasure === 2) {
+        api.settings.display.barsPerRow = 3;
+        api.settings.display.stretchForce = 1.25;
+      } else {
+        api.settings.display.barsPerRow = 4;
+        api.settings.display.stretchForce = 1.2;
+      }
       const compactLyricFont = alphaTab.model.Font.fromJson("italic 11px Georgia, serif");
       if (compactLyricFont) {
         api.settings.display.resources.elementFonts.set(

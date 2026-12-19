@@ -95,6 +95,7 @@ interface ParsedChordLine {
   chords: PositionedChord[];
   repeatCount: number;
   isChordPro: boolean;
+  pairedLyricLength?: number;
 }
 
 export function isValidChordToken(token: string): boolean {
@@ -271,8 +272,9 @@ function parsePositionedChordLine(rawLine: string): ParsedChordLine | null {
     }
   }
 
-  // 4. Tokenize with exact character column positions
+  // 4. Strip parenthetical performance notes (preserving column indices) and tokenize
   const sanitizedForScan = workingLine
+    .replace(/\([^)]*\)/g, (m) => " ".repeat(m.length))
     .replace(/[|()]/g, " ")
     .replace(/(^|\s)[-/]+(?=\s|$)/g, (m) => " ".repeat(m.length));
 
@@ -385,6 +387,7 @@ function durationsForBarWithColumns(chords: PositionedChord[]): number[] {
  */
 function partitionLineIntoBars(
   chords: PositionedChord[],
+  pairedLyricLength = 0,
 ): { barChords: PositionedChord[]; durations: number[] }[] {
   const n = chords.length;
   if (n === 0) return [];
@@ -412,7 +415,29 @@ function partitionLineIntoBars(
     }
     return [
       { barChords: [pickup, remaining[0], remaining[1]], durations: [2, 1, 1] },
-      ...partitionLineIntoBars(remaining.slice(2)),
+      ...partitionLineIntoBars(remaining.slice(2), 0),
+    ];
+  }
+
+  // Natural 2-bar pacing for full sung lyric lines paired with 3 or 4 chords
+  if (n === 4 && pairedLyricLength >= 36) {
+    return [
+      { barChords: chords.slice(0, 2), durations: [2, 2] },
+      { barChords: chords.slice(2, 4), durations: [2, 2] },
+    ];
+  }
+  if (n === 3 && pairedLyricLength >= 42) {
+    const g0 = chords[1].col - chords[0].col;
+    const g1 = chords[2].col - chords[1].col;
+    if (g0 > g1 * 1.35 && g0 > 4) {
+      return [
+        { barChords: [chords[0]], durations: [4] },
+        { barChords: [chords[1], chords[2]], durations: [2, 2] },
+      ];
+    }
+    return [
+      { barChords: [chords[0], chords[1]], durations: [2, 2] },
+      { barChords: [chords[2]], durations: [4] },
     ];
   }
 
@@ -533,7 +558,9 @@ export function parseChordSheetWithWarnings(
     const parsed = parsePositionedChordLine(lines[i]);
     if (parsed) {
       let chordsWithLyrics = parsed.chords;
+      let pairedLyricLength = 0;
       if (!parsed.isChordPro && i + 1 < lines.length && isLyricLineCandidate(lines[i + 1])) {
+        pairedLyricLength = lines[i + 1].trim().length;
         chordsWithLyrics = attachLyricSlices(parsed.chords, lines[i + 1]);
         i += 2;
       } else {
@@ -543,6 +570,7 @@ export function parseChordSheetWithWarnings(
         chords: chordsWithLyrics,
         repeatCount: parsed.repeatCount,
         isChordPro: parsed.isChordPro,
+        pairedLyricLength,
       });
     } else {
       i += 1;
@@ -565,7 +593,7 @@ export function parseChordSheetWithWarnings(
   let measureNum = 1;
 
   for (const lineEntry of parsedLines) {
-    const bars = partitionLineIntoBars(lineEntry.chords);
+    const bars = partitionLineIntoBars(lineEntry.chords, lineEntry.pairedLyricLength ?? 0);
     for (let rep = 0; rep < lineEntry.repeatCount; rep++) {
       for (const { barChords, durations } of bars) {
         let offset = 0;

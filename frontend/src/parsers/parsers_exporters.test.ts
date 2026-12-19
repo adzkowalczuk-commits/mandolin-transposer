@@ -420,4 +420,66 @@ For you to [C]help me Rhonda
       `<rest/><duration>1920</duration><voice>1</voice><type>whole</type><staff>1</staff><lyric number="1"><text>Bau bau bau bau bau Ahhhh</text></lyric>`,
     );
   });
+
+  it("strips Ultimate Guitar parenthetical annotations and paces 4-chord & 3-chord full lyric lines across 2 bars (The Pilgrim)", () => {
+    const pilgrimSnippet = `Title: The Pilgrim, Chapter 33
+Artist: Kris Kristofferson
+
+[Verse 1]
+A (...sus4)    D (or Bm)    E7            A
+He's a poet, he's a picker, he's a prophet, he's a pusher
+A / G# F# (coda riff)
+He's a pilgrim and a preacher, and a problem when he's stoned
+(modulate whole-step up)
+`;
+
+    // Direct line extraction checks for UG annotations and standalone "/" separator
+    expect(extractChordsFromLine("A (...sus4)    D (or Bm)    E7            A")).toEqual([
+      "A",
+      "D",
+      "E7",
+      "A",
+    ]);
+    expect(extractChordsFromLine("A / G# F# (coda riff)")).toEqual(["A", "G#", "F#"]);
+    expect(extractChordsFromLine("(modulate whole-step up)")).toBeNull();
+
+    const score = parseChordSheet(pilgrimSnippet);
+    expect(score.title).toBe("The Pilgrim, Chapter 33");
+
+    // Line 1 (4 chords + 57-char lyric >= 36) -> 2 bars ([2, 2] + [2, 2] = 8 beats)
+    // Line 2 (3 chords + 61-char lyric >= 42) -> 2 bars ([2, 2] + [4] = 8 beats)
+    expect(score.measures).toHaveLength(4);
+
+    // First 2 measures: 4-chord full lyric line paced as half notes across 2 bars (8 beats total)
+    expect(score.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["A", 2],
+      ["D", 2],
+    ]);
+    expect(score.measures[1].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["E7", 2],
+      ["A", 2],
+    ]);
+    const line1Beats = [...score.measures[0].events, ...score.measures[1].events].reduce(
+      (s, e) => s + e.duration_beats,
+      0,
+    );
+    expect(line1Beats).toBe(8);
+
+    // Next 2 measures: 3-chord full lyric line paced across 2 bars (8 beats total)
+    expect(score.measures[2].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["A", 2],
+      ["G#", 2],
+    ]);
+    expect(score.measures[3].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["F#", 4],
+    ]);
+
+    // End-to-end transposition succeeds cleanly with zero manual editing
+    const res = transposeAsciiLocal({
+      tabText: pilgrimSnippet,
+      config: getSkillPreset("intermediate"),
+    });
+    expect(res.transposed_score.measures).toHaveLength(4);
+    expect(res.musicxml).toContain("He&apos;s a poet");
+  });
 });
