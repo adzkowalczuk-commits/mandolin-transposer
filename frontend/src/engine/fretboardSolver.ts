@@ -327,6 +327,7 @@ export function solveFretboard(
         original_midi_pitches: [],
         dropped_midi_pitches: [],
         chord_symbol: fe.chord_symbol,
+        lyric: fe.lyric ?? null,
         used_dictionary_voicing: false,
         warnings: [...fe.warnings],
       };
@@ -339,6 +340,7 @@ export function solveFretboard(
       original_midi_pitches: fe.notes.map((n) => n.original_midi),
       dropped_midi_pitches: evCands.droppedPitches,
       chord_symbol: fe.chord_symbol,
+      lyric: fe.lyric ?? null,
       used_dictionary_voicing: reduced.used_dictionary_voicing,
       warnings: evCands.warnings,
     };

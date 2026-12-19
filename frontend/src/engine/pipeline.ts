@@ -176,6 +176,7 @@ export function transposeScore(
     transposedMeasures.push({
       number: measure.number,
       time_signature: measure.time_signature,
+      tempo_bpm: measure.tempo_bpm,
       events: mEvents,
     });
     for (const ev of mEvents) {

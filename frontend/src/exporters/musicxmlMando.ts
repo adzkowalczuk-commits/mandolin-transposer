@@ -62,8 +62,9 @@ function beatsToTicks(beats: number): number {
 function renderHarmony(chordSymbol: string): string {
   const cleaned = chordSymbol.trim();
   if (!cleaned) return "";
-  const base = cleaned.split("_")[0].split("/")[0];
-  const m = CHORD_PARSE_RE.exec(base);
+  const noChop = cleaned.replace(/_chop$/i, "");
+  const [mainPart, bassPart] = noChop.split("/");
+  const m = CHORD_PARSE_RE.exec(mainPart);
   if (!m) return "";
   const [, step, accidental, suffix] = m;
   const alter = accidental === "#" ? 1 : accidental === "b" ? -1 : 0;
@@ -79,7 +80,20 @@ function renderHarmony(chordSymbol: string): string {
   else if (suffix.startsWith("sus2")) kindVal = "suspended-second";
 
   const alterXml = alter !== 0 ? `<root-alter>${alter}</root-alter>` : "";
-  return `      <harmony><root><root-step>${step}</root-step>${alterXml}</root><kind text="${escapeXml(cleaned)}">${kindVal}</kind></harmony>`;
+
+  let bassXml = "";
+  if (bassPart) {
+    const bm = /^([A-G])([#b]?)$/.exec(bassPart.trim());
+    if (bm) {
+      const bassAlter = bm[2] === "#" ? 1 : bm[2] === "b" ? -1 : 0;
+      const bassAlterXml = bassAlter !== 0 ? `<bass-alter>${bassAlter}</bass-alter>` : "";
+      bassXml = `<bass><bass-step>${bm[1]}</bass-step>${bassAlterXml}</bass>`;
+    }
+  }
+
+  // MusicXML <kind text="..."> holds ONLY the chord suffix (never the root letter),
+  // preventing alphaTab from duplicating root names (e.g. "GG", "AbAbm").
+  return `      <harmony><root><root-step>${step}</root-step>${alterXml}</root><kind text="${escapeXml(suffix)}">${kindVal}</kind>${bassXml}</harmony>`;
 }
 
 function renderRest(ticks: number, voice: number, staff: number): string {
@@ -95,6 +109,7 @@ function renderPitchedNote(
   staff: number,
   isChordMember: boolean,
   includeTabTechnical: boolean,
+  lyricText: string | null = null,
 ): string {
   const [step, alter, octave] = midiToPitchParts(placement.midi_pitch);
   const [noteType, dotted] = durationToTypeAndDot(ticks / DIVISIONS);
@@ -111,7 +126,12 @@ function renderPitchedNote(
     notationsXml = `<notations><technical><string>${placement.course}</string><fret>${placement.fret}</fret>${techExtra}</technical></notations>`;
   }
 
-  return `      <note>${chordXml}<pitch><step>${step}</step>${alterXml}<octave>${octave}</octave></pitch><duration>${ticks}</duration><voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff>${notationsXml}</note>`;
+  const lyricXml =
+    !isChordMember && lyricText && lyricText.trim()
+      ? `<lyric number="1"><text>${escapeXml(lyricText.trim())}</text></lyric>`
+      : "";
+
+  return `      <note>${chordXml}<pitch><step>${step}</step>${alterXml}<octave>${octave}</octave></pitch><duration>${ticks}</duration><voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff>${notationsXml}${lyricXml}</note>`;
 }
 
 function emitStaffEvents(
@@ -145,7 +165,15 @@ function emitStaffEvents(
     } else {
       ev.placements.forEach((p, pIdx) => {
         lines.push(
-          renderPitchedNote(p, evTicks, voice, staff, pIdx > 0, includeTabTechnical),
+          renderPitchedNote(
+            p,
+            evTicks,
+            voice,
+            staff,
+            pIdx > 0,
+            includeTabTechnical,
+            includeHarmony && pIdx === 0 ? (ev.lyric ?? null) : null,
+          ),
         );
       });
     }
@@ -222,6 +250,13 @@ export function exportMusicxmlMandolin(score: TransposedScore): string {
       );
     }
     prevTs = measure.time_signature;
+
+    if (measure.tempo_bpm && measure.tempo_bpm > 0) {
+      const bpm = Math.round(measure.tempo_bpm);
+      out.push(
+        `      <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>`,
+      );
+    }
 
     const beatsInBar = measure.time_signature[0] * (4.0 / measure.time_signature[1]);
     const measureTicks = beatsToTicks(beatsInBar);

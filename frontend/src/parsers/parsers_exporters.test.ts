@@ -164,7 +164,8 @@ Em7    C/G    Dsus4
 
   it("parses barred chord charts and ChordPro inline brackets", () => {
     const barred = parseChordSheet("| G | Em | C | D |\nG - D - Em - C (x2)\n");
-    expect(barred.measures).toHaveLength(2);
+    // Line 1 = 1 bar, Line 2 with (x2) = 2 repeated bars -> 3 measures total
+    expect(barred.measures).toHaveLength(3);
     expect(barred.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
       ["G", 1],
       ["Em", 1],
@@ -172,6 +173,7 @@ Em7    C/G    Dsus4
       ["D", 1],
     ]);
     expect(barred.measures[1].events.map((e) => e.chord_symbol)).toEqual(["G", "D", "Em", "C"]);
+    expect(barred.measures[2].events.map((e) => e.chord_symbol)).toEqual(["G", "D", "Em", "C"]);
 
     const chordPro = parseChordSheet("[C]They only seem to [D]come and go a[G]way");
     expect(chordPro.measures).toHaveLength(1);
@@ -218,5 +220,64 @@ Singing by the fire tonight
         config: getSkillPreset("intermediate"),
       }),
     ).toThrow(TranspositionError);
+  });
+
+  it("handles Oasis Stand By Me: ignores voicing legends, repeats Intro x2, paces 5-chord bars, aligns lyrics, and avoids doubled chord labels", () => {
+    const oasisSnippet = `Title: Stand By Me
+Artist: Oasis
+EADGBE
+(Abm7 : x02213)
+Intro: G B7 C G D x2
+
+[Verse 1]
+G                 B7             C        G         D
+Made a meal and threw it up on Sunday, I've got a lot of things to learn
+`;
+
+    const score = parseChordSheet(oasisSnippet);
+    expect(score.title).toBe("Stand By Me");
+    expect(score.measures[0].tempo_bpm).toBe(80);
+
+    // Intro: G B7 C G D x2 -> 2 bars * 2 repeats = 4 measures, plus Verse 5-chord line = 2 measures -> 6 total
+    expect(score.measures).toHaveLength(6);
+
+    // Measure 1 starts with G (NOT phantom Abm7 from voicing legend)
+    expect(score.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["G", 2],
+      ["B7", 2],
+    ]);
+    expect(score.measures[1].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["C", 1],
+      ["G", 1],
+      ["D", 2],
+    ]);
+    // Second repeat of Intro
+    expect(score.measures[2].events.map((e) => e.chord_symbol)).toEqual(["G", "B7"]);
+    expect(score.measures[3].events.map((e) => e.chord_symbol)).toEqual(["C", "G", "D"]);
+
+    // Verse 5-chord line spans 2 bars (8 beats total) with word-aligned lyric slices
+    const verseBar1 = score.measures[4].events;
+    const verseBar2 = score.measures[5].events;
+    const totalVerseBeats = [...verseBar1, ...verseBar2].reduce((s, e) => s + e.duration_beats, 0);
+    expect(totalVerseBeats).toBe(8);
+    expect(verseBar1[0].lyric).toContain("Made a meal");
+    expect(verseBar1[1].lyric).toContain("threw it up");
+    expect(verseBar2[0].lyric).toContain("Sunday");
+    expect(verseBar2[2].lyric).toContain("learn");
+
+    // End-to-end MusicXML export: verify single non-duplicated chord labels, lyrics, and 80 BPM tempo
+    const res = transposeAsciiLocal({
+      tabText: oasisSnippet,
+      config: getSkillPreset("intermediate"),
+    });
+    expect(res.musicxml).toContain(`<sound tempo="80"/>`);
+    // Root "G" must have empty kind text "" (NOT "G" which caused "GG" in alphaTab)
+    expect(res.musicxml).toContain(`<root-step>G</root-step></root><kind text="">major</kind>`);
+    // "B7" must have root "B" and kind text "7" (NOT "B7" which caused "BB7")
+    expect(res.musicxml).toContain(`<root-step>B</root-step></root><kind text="7">dominant</kind>`);
+    expect(res.musicxml).not.toContain(`<kind text="G">`);
+    expect(res.musicxml).not.toContain(`<kind text="B7">`);
+    // Lyrics emitted in MusicXML for alphaTab
+    expect(res.musicxml).toContain(`<lyric number="1"><text>Made a meal`);
   });
 });

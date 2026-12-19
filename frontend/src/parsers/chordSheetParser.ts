@@ -13,12 +13,27 @@ const CHORD_TOKEN_RE =
 
 const INLINE_BRACKET_RE = /\[([^\]]+)\]/g;
 const CAPO_RE = /\bcapo(?:\s*[:=]|\s+on)?\s*(\d{1,2})\b/i;
+const TEMPO_RE = /\b(?:tempo|bpm)\s*[:=]?\s*(\d{2,3})\b/i;
 const TITLE_RE = /^\s*title\s*:\s*(.+?)\s*$/i;
 const ARTIST_RE = /^\s*artist\s*:\s*(.+?)\s*$/i;
-const SECTION_HEADER_RE =
-  /^\s*(?:intro|verse|pre-?chorus|chorus|bridge|outro|solo|interlude|refrain|coda|instrumental|tag|ending)\b.*[:)]?\s*$/i;
+
+// Inline section prefix such as "Intro: G B7 C G D x2" or "Chorus: G D Em C"
+const INLINE_SECTION_PREFIX_RE =
+  /^\s*(?:intro|verse(?:\s*\d+)?|pre-?chorus|chorus(?:\s*\([^)]*\))?|bridge|outro|solo|interlude|refrain|coda|instrumental|tag|ending)\s*:\s*(.*)$/i;
+
+// Standalone section header without chords (e.g. "Chorus (To End):", "Verse 1", "[Verse 1]")
+const STANDALONE_SECTION_HEADER_RE =
+  /^\s*(?:\[[^\]]+\]|(?:intro|verse|pre-?chorus|chorus|bridge|outro|solo|interlude|refrain|coda|instrumental|tag|ending)(?:\s+\d+)?(?:\s*\([^)]*\))?\s*:?)\s*$/i;
+
+// Chord-fingering legend lines such as "(Abm7 : x02213)", "Abm7: x02213", "G = 320003"
+const CHORD_VOICING_LEGEND_RE = /\b[xX0-9]{5,6}\b/;
+const TUNING_HEADER_RE = /^\s*(?:tuning\s*:\s*)?(?:E\s*A\s*D\s*G\s*B\s*E|D\s*A\s*D\s*G\s*A\s*D|D\s*A\s*D\s*G\s*B\s*E|E\s*b\s*A\s*b\s*D\s*b\s*G\s*b\s*B\s*b\s*E\s*b)\s*$/i;
+
+const REPEAT_SUFFIX_RE = /\(?x(\d+)\)?|\(?(\d+)x\)?/i;
 const REPEAT_TOKEN_RE = /^(?:x\d+|\d+x|n\.?c\.?)$/i;
 const LOWERCASE_LYRIC_WORD_RE = /[a-z]/;
+
+const DEFAULT_BALLAD_TEMPO_BPM = 80;
 
 const ROOT_TO_PC: Record<string, number> = {
   C: 0, "C#": 1, Db: 1,
@@ -30,7 +45,6 @@ const ROOT_TO_PC: Record<string, number> = {
   B: 11, Cb: 11,
 };
 
-// Natural guitar chord root octaves (E2=40 .. Eb3=51)
 const PC_TO_GUITAR_ROOT_MIDI: readonly number[] = [
   48, // C3
   49, // C#3
@@ -64,6 +78,18 @@ export interface ParseChordSheetOptions {
 export interface ParsedChordSheetResult {
   score: ScoreIR;
   warnings: string[];
+}
+
+interface PositionedChord {
+  symbol: string;
+  col: number;
+  lyric: string | null;
+}
+
+interface ParsedChordLine {
+  chords: PositionedChord[];
+  repeatCount: number;
+  isChordPro: boolean;
 }
 
 export function isValidChordToken(token: string): boolean {
@@ -117,7 +143,6 @@ export function chordSymbolToMidiPitches(symbol: string, capo = 0): number[] {
   if (q.includes("9")) {
     intervals.push(14);
   }
-  // Ensure at least 4 notes with upper octave root so chord dictionary and 6-to-4 reducer work seamlessly
   if (!intervals.includes(12)) {
     intervals.push(12);
   }
@@ -136,69 +161,215 @@ export function chordSymbolToMidiPitches(symbol: string, capo = 0): number[] {
   return Array.from(new Set(pitches)).sort((a, b) => a - b);
 }
 
-/**
- * Extract chords from a single line if it is a ChordPro inline-bracket line,
- * a barred chord chart line, or a Chords-over-Lyrics line. Returns null for lyric/header lines.
- */
-export function extractChordsFromLine(rawLine: string): string[] | null {
+function isIgnorableHeaderOrLegend(trimmed: string): boolean {
+  if (!trimmed) return true;
+  if (TITLE_RE.test(trimmed) || ARTIST_RE.test(trimmed)) return true;
+  if (CHORD_VOICING_LEGEND_RE.test(trimmed)) return true;
+  if (TUNING_HEADER_RE.test(trimmed)) return true;
+  if (CAPO_RE.test(trimmed) && !trimmed.includes("|")) return true;
+  if (TEMPO_RE.test(trimmed) && !trimmed.includes("|")) return true;
+  return false;
+}
+
+function parsePositionedChordLine(rawLine: string): ParsedChordLine | null {
   const trimmed = rawLine.trim();
-  if (!trimmed) return null;
+  if (!trimmed || isIgnorableHeaderOrLegend(trimmed)) return null;
 
-  // 1. Check for ChordPro inline [Chord] brackets first
-  const bracketMatches = Array.from(trimmed.matchAll(INLINE_BRACKET_RE));
+  // 1. Check ChordPro inline [Chord] brackets first
+  const bracketMatches = Array.from(rawLine.matchAll(INLINE_BRACKET_RE));
   if (bracketMatches.length > 0) {
-    const bracketChords = bracketMatches
-      .map((m) => m[1].trim())
-      .filter((tok) => CHORD_TOKEN_RE.test(tok));
-    if (bracketChords.length > 0) {
-      return bracketChords;
+    const validMatches = bracketMatches.filter((m) => CHORD_TOKEN_RE.test(m[1].trim()));
+    if (validMatches.length === 0) return null;
+
+    const chords: PositionedChord[] = validMatches.map((m, idx) => {
+      const startAfterBracket = (m.index ?? 0) + m[0].length;
+      const endPos =
+        idx + 1 < validMatches.length
+          ? (validMatches[idx + 1].index ?? rawLine.length)
+          : rawLine.length;
+      const slice = rawLine.slice(startAfterBracket, endPos).trim();
+      return {
+        symbol: m[1].trim(),
+        col: m.index ?? 0,
+        lyric: slice.length > 0 ? slice : null,
+      };
+    });
+
+    return { chords, repeatCount: 1, isChordPro: true };
+  }
+
+  // 2. Strip inline section prefix if followed by chords (e.g. "Intro: G B7 C G D x2")
+  let workingLine = rawLine;
+  let colOffset = 0;
+  const prefixMatch = INLINE_SECTION_PREFIX_RE.exec(rawLine);
+  if (prefixMatch) {
+    const remainder = prefixMatch[1];
+    if (!remainder.trim()) return null;
+    colOffset = rawLine.length - remainder.length;
+    workingLine = remainder;
+  } else if (STANDALONE_SECTION_HEADER_RE.test(trimmed)) {
+    return null;
+  }
+
+  // 3. Detect trailing repeat marker (x2, (x2), 2x)
+  let repeatCount = 1;
+  const repeatMatch = REPEAT_SUFFIX_RE.exec(workingLine);
+  if (repeatMatch) {
+    const parsedRepeat = Number(repeatMatch[1] ?? repeatMatch[2] ?? "1");
+    if (Number.isInteger(parsedRepeat) && parsedRepeat >= 2 && parsedRepeat <= 8) {
+      repeatCount = parsedRepeat;
     }
-    // Only section headers like [Verse 1] or [Chorus] were inside brackets
-    return null;
   }
 
-  // 2. Skip metadata / section header lines
-  if (TITLE_RE.test(trimmed) || ARTIST_RE.test(trimmed) || SECTION_HEADER_RE.test(trimmed)) {
-    return null;
-  }
-  if (CAPO_RE.test(trimmed) && !trimmed.includes("|")) {
-    return null;
-  }
-
-  // 3. Strip barlines, standalone '-' / '/', parentheses, and repeat markers
-  const cleaned = trimmed
+  // 4. Tokenize with exact character column positions
+  const sanitizedForScan = workingLine
     .replace(/[|()]/g, " ")
-    .replace(/(^|\s)[-/]+(?=\s|$)/g, " ");
+    .replace(/(^|\s)[-/]+(?=\s|$)/g, (m) => " ".repeat(m.length));
 
-  const rawTokens = cleaned
-    .split(/\s+/)
-    .map((t) => t.replace(/^[,;:]+|[,;:]+$/g, ""))
-    .filter((t) => t.length > 0 && !REPEAT_TOKEN_RE.test(t));
+  const tokenMatches = Array.from(sanitizedForScan.matchAll(/\S+/g));
+  const nonRepeatTokens: { raw: string; cleaned: string; col: number }[] = [];
 
-  if (rawTokens.length === 0) return null;
+  for (const m of tokenMatches) {
+    const rawTok = m[0];
+    const cleanTok = rawTok.replace(/^[,;:]+|[,;:]+$/g, "");
+    if (!cleanTok || REPEAT_TOKEN_RE.test(cleanTok)) continue;
+    nonRepeatTokens.push({
+      raw: rawTok,
+      cleaned: cleanTok,
+      col: colOffset + (m.index ?? 0),
+    });
+  }
 
-  const validChords: string[] = [];
-  for (const tok of rawTokens) {
-    if (CHORD_TOKEN_RE.test(tok)) {
-      validChords.push(tok);
-    } else if (LOWERCASE_LYRIC_WORD_RE.test(tok)) {
-      // Any regular lowercase lyric word disqualifies a non-bracketed line from being a chord line
+  if (nonRepeatTokens.length === 0) return null;
+
+  const validChords: PositionedChord[] = [];
+  for (const tok of nonRepeatTokens) {
+    if (CHORD_TOKEN_RE.test(tok.cleaned)) {
+      validChords.push({ symbol: tok.cleaned, col: tok.col, lyric: null });
+    } else if (LOWERCASE_LYRIC_WORD_RE.test(tok.cleaned)) {
       return null;
     }
   }
 
   if (validChords.length === 0) return null;
-  const ratio = validChords.length / rawTokens.length;
-  if (ratio < 0.7) return null;
+  if (validChords.length / nonRepeatTokens.length < 0.7) return null;
 
-  return validChords;
+  return { chords: validChords, repeatCount, isChordPro: false };
 }
 
-function durationsForBar(count: number): number[] {
-  if (count === 1) return [4];
-  if (count === 2) return [2, 2];
-  if (count === 3) return [1, 1, 2];
+export function extractChordsFromLine(rawLine: string): string[] | null {
+  const parsed = parsePositionedChordLine(rawLine);
+  return parsed ? parsed.chords.map((c) => c.symbol) : null;
+}
+
+function isLyricLineCandidate(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return false;
+  if (isIgnorableHeaderOrLegend(trimmed)) return false;
+  if (STANDALONE_SECTION_HEADER_RE.test(trimmed)) return false;
+  if (parsePositionedChordLine(rawLine) !== null) return false;
+  return true;
+}
+
+/**
+ * Snap a column cut index to the start of the word if it falls mid-word,
+ * preventing lyric slices from chopping syllables awkwardly.
+ */
+function snapToWordStart(line: string, col: number): number {
+  let idx = Math.max(0, Math.min(col, line.length));
+  if (idx > 0 && idx < line.length && !/\s/.test(line[idx]) && !/\s/.test(line[idx - 1])) {
+    while (idx > 0 && !/\s/.test(line[idx - 1])) {
+      idx -= 1;
+    }
+  }
+  return idx;
+}
+
+function attachLyricSlices(chords: PositionedChord[], lyricLine: string): PositionedChord[] {
+  if (chords.length === 0 || !lyricLine.trim()) return chords;
+
+  const boundaries: number[] = chords.map((c, idx) =>
+    idx === 0 ? 0 : snapToWordStart(lyricLine, c.col),
+  );
+  // Ensure boundaries stay non-decreasing
+  for (let i = 1; i < boundaries.length; i++) {
+    if (boundaries[i] < boundaries[i - 1]) {
+      boundaries[i] = boundaries[i - 1];
+    }
+  }
+
+  return chords.map((c, idx) => {
+    const start = boundaries[idx];
+    const end = idx + 1 < boundaries.length ? boundaries[idx + 1] : lyricLine.length;
+    const text = lyricLine.slice(start, end).replace(/\s+/g, " ").trim();
+    return { ...c, lyric: text.length > 0 ? text : null };
+  });
+}
+
+function durationsForBarWithColumns(chords: PositionedChord[]): number[] {
+  const n = chords.length;
+  if (n === 1) return [4];
+  if (n === 2) return [2, 2];
+  if (n === 3) {
+    const g0 = chords[1].col - chords[0].col;
+    const g1 = chords[2].col - chords[1].col;
+    if (g0 > g1 * 1.35 && g0 > 4) {
+      return [2, 1, 1];
+    }
+    return [1, 1, 2];
+  }
   return [1, 1, 1, 1];
+}
+
+/**
+ * Partition a chord line into 4/4 bars with musical beat durations:
+ *   1 -> [4] (1 bar)
+ *   2 -> [2, 2] (1 bar)
+ *   3 -> [2, 1, 1] or [1, 1, 2] (1 bar)
+ *   4 -> [1, 1, 1, 1] (1 bar)
+ *   5 -> 2 bars (8 beats total): [2, 2] + [1, 1, 2] (or [1, 1, 2] + [2, 2] by spacing)
+ *   6+ -> balanced across ceil(n / 4) 4-beat bars
+ */
+function partitionLineIntoBars(
+  chords: PositionedChord[],
+): { barChords: PositionedChord[]; durations: number[] }[] {
+  const n = chords.length;
+  if (n <= 4) {
+    return [{ barChords: chords, durations: durationsForBarWithColumns(chords) }];
+  }
+
+  if (n === 5) {
+    const gapFirst3 = (chords[2].col - chords[0].col) / 2;
+    const gapLast2 = chords[4].col - chords[3].col;
+    if (gapFirst3 > 0 && gapLast2 > gapFirst3 * 1.5) {
+      const bar1 = chords.slice(0, 3);
+      const bar2 = chords.slice(3, 5);
+      return [
+        { barChords: bar1, durations: durationsForBarWithColumns(bar1) },
+        { barChords: bar2, durations: durationsForBarWithColumns(bar2) },
+      ];
+    }
+    const bar1 = chords.slice(0, 2);
+    const bar2 = chords.slice(2, 5);
+    return [
+      { barChords: bar1, durations: durationsForBarWithColumns(bar1) },
+      { barChords: bar2, durations: durationsForBarWithColumns(bar2) },
+    ];
+  }
+
+  // Generalize for 6+ chords: balance evenly across ceil(n / 4) bars (1..4 chords per bar)
+  const numBars = Math.ceil(n / 4);
+  const bars: { barChords: PositionedChord[]; durations: number[] }[] = [];
+  let cursor = 0;
+  for (let b = 0; b < numBars; b++) {
+    const remainingChords = n - cursor;
+    const remainingBars = numBars - b;
+    const take = Math.floor(remainingChords / remainingBars);
+    const slice = chords.slice(cursor, cursor + take);
+    cursor += take;
+    bars.push({ barChords: slice, durations: durationsForBarWithColumns(slice) });
+  }
+  return bars;
 }
 
 export function parseChordSheetWithWarnings(
@@ -212,6 +383,7 @@ export function parseChordSheetWithWarnings(
   const lines = text.split(/\r?\n/);
   let detectedTitle = options.title || "Untitled Chord Sheet";
   let detectedArtist: string | null = options.artist ?? null;
+  let detectedTempo = DEFAULT_BALLAD_TEMPO_BPM;
   const uiCapo = options.capo ?? 0;
   let effectiveCapo = uiCapo;
   const warnings: string[] = [];
@@ -221,6 +393,12 @@ export function parseChordSheetWithWarnings(
     if (mTitle && !options.title) detectedTitle = mTitle[1].trim();
     const mArtist = ARTIST_RE.exec(line);
     if (mArtist && detectedArtist === null) detectedArtist = mArtist[1].trim();
+
+    const mTempo = TEMPO_RE.exec(line);
+    if (mTempo) {
+      const bpm = Number(mTempo[1]);
+      if (bpm >= 30 && bpm <= 300) detectedTempo = bpm;
+    }
 
     if (uiCapo === 0) {
       const mCapo = CAPO_RE.exec(line);
@@ -236,15 +414,29 @@ export function parseChordSheetWithWarnings(
     }
   }
 
-  const chordLines: string[][] = [];
-  for (const line of lines) {
-    const chords = extractChordsFromLine(line);
-    if (chords && chords.length > 0) {
-      chordLines.push(chords);
+  const parsedLines: ParsedChordLine[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const parsed = parsePositionedChordLine(lines[i]);
+    if (parsed) {
+      let chordsWithLyrics = parsed.chords;
+      if (!parsed.isChordPro && i + 1 < lines.length && isLyricLineCandidate(lines[i + 1])) {
+        chordsWithLyrics = attachLyricSlices(parsed.chords, lines[i + 1]);
+        i += 2;
+      } else {
+        i += 1;
+      }
+      parsedLines.push({
+        chords: chordsWithLyrics,
+        repeatCount: parsed.repeatCount,
+        isChordPro: parsed.isChordPro,
+      });
+    } else {
+      i += 1;
     }
   }
 
-  if (chordLines.length === 0) {
+  if (parsedLines.length === 0) {
     throw new ChordSheetParseError(
       "No recognizable chord lines, barred progressions, or ChordPro [Chord] brackets found.",
     );
@@ -259,40 +451,41 @@ export function parseChordSheetWithWarnings(
   const measures: Measure[] = [];
   let measureNum = 1;
 
-  for (const lineChords of chordLines) {
-    // Split lines with > 4 chords into 4-beat measures
-    for (let start = 0; start < lineChords.length; start += 4) {
-      const chunk = lineChords.slice(start, start + 4);
-      const durations = durationsForBar(chunk.length);
-      let offset = 0;
+  for (const lineEntry of parsedLines) {
+    const bars = partitionLineIntoBars(lineEntry.chords);
+    for (let rep = 0; rep < lineEntry.repeatCount; rep++) {
+      for (const { barChords, durations } of bars) {
+        let offset = 0;
+        const events: ChordEvent[] = barChords.map((item, idx) => {
+          const dur = durations[idx];
+          const pitches = chordSymbolToMidiPitches(item.symbol, effectiveCapo);
+          const notes: NoteEvent[] = pitches.map((midi, nIdx) => ({
+            midi_pitch: midi,
+            duration_beats: dur,
+            source_string: null,
+            source_fret: null,
+            technique: null,
+            lyric: nIdx === 0 ? item.lyric : null,
+          }));
+          const ev: ChordEvent = {
+            offset_beats: offset,
+            duration_beats: dur,
+            notes,
+            is_rest: false,
+            chord_symbol: item.symbol,
+            lyric: item.lyric,
+          };
+          offset += dur;
+          return ev;
+        });
 
-      const events: ChordEvent[] = chunk.map((symbol, idx) => {
-        const dur = durations[idx];
-        const pitches = chordSymbolToMidiPitches(symbol, effectiveCapo);
-        const notes: NoteEvent[] = pitches.map((midi) => ({
-          midi_pitch: midi,
-          duration_beats: dur,
-          source_string: null,
-          source_fret: null,
-          technique: null,
-        }));
-        const ev: ChordEvent = {
-          offset_beats: offset,
-          duration_beats: dur,
-          notes,
-          is_rest: false,
-          chord_symbol: symbol,
-        };
-        offset += dur;
-        return ev;
-      });
-
-      measures.push({
-        number: measureNum++,
-        time_signature: [4, 4],
-        tempo_bpm: measureNum === 2 ? 120 : null,
-        events,
-      });
+        measures.push({
+          number: measureNum++,
+          time_signature: [4, 4],
+          tempo_bpm: measureNum === 2 ? detectedTempo : null,
+          events,
+        });
+      }
     }
   }
 

@@ -34,6 +34,7 @@ export interface FoldedEvent {
   is_rest: boolean;
   phrase_id: number | null;
   chord_symbol: string | null;
+  lyric?: string | null;
   notes: FoldedNote[];
   warnings: string[];
 }
@@ -158,6 +159,7 @@ export function foldScore(
         is_rest: true,
         phrase_id: null,
         chord_symbol: item.event.chord_symbol,
+        lyric: item.event.lyric ?? null,
         notes: [],
         warnings: [],
       });
@@ -190,6 +192,7 @@ export function foldScore(
         is_rest: false,
         phrase_id: 0,
         chord_symbol: item.event.chord_symbol,
+        lyric: item.event.lyric ?? item.event.notes.find((n) => n.lyric)?.lyric ?? null,
         notes: foldedNotes,
         warnings: [],
       });
@@ -254,6 +257,7 @@ export function foldScore(
           is_rest: false,
           phrase_id: phraseId,
           chord_symbol: item.event.chord_symbol,
+          lyric: item.event.lyric ?? item.event.notes.find((n) => n.lyric)?.lyric ?? null,
           notes: foldedNotes,
           warnings: eventWarnings,
         });

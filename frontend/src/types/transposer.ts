@@ -117,6 +117,7 @@ export interface NoteEvent {
   source_string: number | null;
   source_fret: number | null;
   technique: TechniqueType | null;
+  lyric?: string | null;
 }
 
 export interface ChordEvent {
@@ -125,6 +126,7 @@ export interface ChordEvent {
   notes: NoteEvent[];
   is_rest: boolean;
   chord_symbol: string | null;
+  lyric?: string | null;
 }
 
 export interface Measure {
@@ -156,6 +158,7 @@ export interface TransposedEvent {
   original_midi_pitches: number[];
   dropped_midi_pitches: number[];
   chord_symbol: string | null;
+  lyric?: string | null;
   used_dictionary_voicing: boolean;
   warnings: string[];
 }
@@ -163,6 +166,7 @@ export interface TransposedEvent {
 export interface TransposedMeasure {
   number: number;
   time_signature: [number, number];
+  tempo_bpm?: number | null;
   events: TransposedEvent[];
 }
 
