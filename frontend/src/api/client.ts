@@ -5,6 +5,7 @@ import type {
   InspectResponse,
   OMRJobStatusResponse,
   ScoreIR,
+  SkillPresetInfo,
   TransposeConfig,
   TransposeOverrideResponse,
   TransposeResponse,
@@ -42,6 +43,12 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
 export async function fetchHealth(): Promise<HealthResponse> {
   const res = await fetch("/api/health");
   return parseJsonOrThrow<HealthResponse>(res);
+}
+
+export async function fetchSkillPresets(): Promise<SkillPresetInfo[]> {
+  const res = await fetch("/api/presets");
+  const data = await parseJsonOrThrow<{ presets: SkillPresetInfo[] }>(res);
+  return data.presets;
 }
 
 export async function fetchChords(): Promise<ChordDictionaryEntry[]> {

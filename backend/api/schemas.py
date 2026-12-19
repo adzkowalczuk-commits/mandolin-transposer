@@ -6,7 +6,12 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.models.score_ir import ScoreIR, TransposeConfig, TransposedScore
+from backend.models.score_ir import (
+    ChordVoicingTier,
+    ScoreIR,
+    TransposeConfig,
+    TransposedScore,
+)
 
 TuningPresetName = Literal["standard", "drop_d", "dadgad", "eb"]
 
@@ -134,4 +139,24 @@ class TransposeOverrideResponse(BaseModel):
     transposed_score: TransposedScore
     ascii_tab: str
     musicxml: str
+
+
+class SkillPresetInfo(BaseModel):
+    """Single skill-level preset definition returned by ``GET /api/presets``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: ChordVoicingTier
+    label: str
+    description: str
+    config: TransposeConfig
+
+
+class PresetsResponse(BaseModel):
+    """Response payload for ``GET /api/presets``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    presets: list[SkillPresetInfo]
+
 

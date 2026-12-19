@@ -27,6 +27,8 @@ GUITAR_EB_MIDI: tuple[int, ...] = (39, 44, 49, 54, 58, 63)
 
 TechniqueType = Literal["hammer_on", "pull_off", "slide", "bend", "mute"]
 OctaveMode = Literal["phrase_aware", "note_level"]
+ChordVoicingTier = Literal["beginner", "intermediate", "expert"]
+SkillLevel = Literal["beginner", "intermediate", "expert", "custom"]
 
 _VALID_TIME_SIG_DENOMINATORS: frozenset[int] = frozenset({1, 2, 4, 8, 16, 32, 64})
 
@@ -170,12 +172,22 @@ class TuningSpec(_ImmutableModel):
 class TransposeConfig(_ImmutableModel):
     """Deterministic configuration parameters for the transposition engine."""
 
+    skill_level: SkillLevel = "intermediate"
     octave_mode: OctaveMode = "phrase_aware"
     phrase_rest_gap_beats: float = Field(default=2.0, gt=0.0)
     max_fret: int = Field(default=15, ge=7, le=MANDOLIN_MAX_PHYSICAL_FRET)
     preferred_max_fret: int = Field(default=7, ge=1, le=MANDOLIN_MAX_PHYSICAL_FRET)
     max_chord_stretch: int = Field(default=5, ge=2, le=7)
+    max_simultaneous_notes: int = Field(default=4, ge=1, le=MANDOLIN_COURSE_COUNT)
+    chord_voicing_tier: ChordVoicingTier = "intermediate"
     use_chord_dictionary: bool = True
+    strip_techniques: bool = False
+    simplify_fast_ornaments: bool = False
+    simplify_chord_extensions: bool = False
+    reduce_passing_chords: bool = False
+    auto_open_key: bool = False
+    max_key_shift_semitones: int = Field(default=2, ge=1, le=6)
+    semitone_shift: int = Field(default=0, ge=-6, le=6)
     open_course_bonus: float = -1.5
     hand_shift_weight: float = Field(default=1.2, ge=0.0)
     chord_stretch_weight: float = Field(default=0.8, ge=0.0)
@@ -189,6 +201,64 @@ class TransposeConfig(_ImmutableModel):
                 f"max_fret ({self.max_fret})."
             )
         return self
+
+    @classmethod
+    def for_skill_level(cls, level: ChordVoicingTier) -> TransposeConfig:
+        """Build a canonical preset ``TransposeConfig`` for ``beginner``, ``intermediate``, or ``expert``."""
+        if level == "beginner":
+            return cls(
+                skill_level="beginner",
+                max_fret=7,
+                preferred_max_fret=5,
+                max_chord_stretch=3,
+                max_simultaneous_notes=2,
+                chord_voicing_tier="beginner",
+                use_chord_dictionary=True,
+                strip_techniques=True,
+                simplify_fast_ornaments=True,
+                simplify_chord_extensions=True,
+                reduce_passing_chords=True,
+                open_course_bonus=-3.0,
+                hand_shift_weight=2.5,
+                chord_stretch_weight=1.2,
+            )
+        if level == "intermediate":
+            return cls(
+                skill_level="intermediate",
+                max_fret=12,
+                preferred_max_fret=7,
+                max_chord_stretch=5,
+                max_simultaneous_notes=4,
+                chord_voicing_tier="intermediate",
+                use_chord_dictionary=True,
+                strip_techniques=False,
+                simplify_fast_ornaments=False,
+                simplify_chord_extensions=False,
+                reduce_passing_chords=False,
+                open_course_bonus=-1.5,
+                hand_shift_weight=1.2,
+                chord_stretch_weight=0.8,
+            )
+        if level == "expert":
+            return cls(
+                skill_level="expert",
+                max_fret=20,
+                preferred_max_fret=12,
+                max_chord_stretch=6,
+                max_simultaneous_notes=4,
+                chord_voicing_tier="expert",
+                use_chord_dictionary=True,
+                strip_techniques=False,
+                simplify_fast_ornaments=False,
+                simplify_chord_extensions=False,
+                reduce_passing_chords=False,
+                open_course_bonus=0.0,
+                hand_shift_weight=0.7,
+                chord_stretch_weight=0.5,
+            )
+        raise ValueError(
+            f"Unsupported skill level '{level}'. Expected 'beginner', 'intermediate', or 'expert'."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -326,3 +396,6 @@ class TransposedScore(_ImmutableModel):
     config: TransposeConfig
     measures: tuple[TransposedMeasure, ...]
     summary_warnings: tuple[str, ...] = ()
+    applied_semitone_shift: int = 0
+    detected_key_before: Optional[str] = None
+    effective_key_after: Optional[str] = None

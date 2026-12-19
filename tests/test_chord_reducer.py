@@ -1,13 +1,14 @@
-"""Unit tests for Phase 2B chord dictionary verification and 6-to-4 chord reduction."""
+"""Unit tests for Phase 2B & Phase 5 tiered chord dictionary and chord reduction."""
 
 from __future__ import annotations
 
 import pytest
 
 from backend.engine.chord_reducer import (
-    load_chord_dictionary,
+    load_tiered_chord_dictionary,
     reduce_folded_event,
     reduce_pitches,
+    simplify_chord_symbol,
 )
 from backend.engine.octave_folder import FoldedEvent, FoldedNote
 from backend.models.score_ir import MANDOLIN_OPEN_MIDI, TransposeConfig, TuningSpec
@@ -23,6 +24,7 @@ _EXPECTED_CHORD_PCS: dict[str, set[int]] = {
     "Em": {4, 7, 11},       # E, G, B
     "Am": {9, 0, 4},        # A, C, E
     "Dm": {2, 5, 9},        # D, F, A
+    "Bm": {11, 2, 6},       # B, D, F#
     "G7": {7, 11, 2, 5},    # G, B, D, F
     "C7": {0, 4, 7, 10},    # C, E, G, Bb
     "D7": {2, 6, 9, 0},     # D, F#, A, C
@@ -34,100 +36,82 @@ _EXPECTED_CHORD_PCS: dict[str, set[int]] = {
     "A_chop": {9, 1, 4},    # A, C#, E
 }
 
-# Required root pitch class for every chord symbol.
 _EXPECTED_ROOT_PC: dict[str, int] = {
-    "G": 7,
-    "C": 0,
-    "D": 2,
-    "A": 9,
-    "E": 4,
-    "F": 5,
-    "Em": 4,
-    "Am": 9,
-    "Dm": 2,
-    "G7": 7,
-    "C7": 0,
-    "D7": 2,
-    "A7": 9,
-    "E7": 4,
-    "G_chop": 7,
-    "C_chop": 0,
-    "D_chop": 2,
-    "A_chop": 9,
+    "G": 7, "C": 0, "D": 2, "A": 9, "E": 4, "F": 5,
+    "Em": 4, "Am": 9, "Dm": 2, "Bm": 11,
+    "G7": 7, "C7": 0, "D7": 2, "A7": 9, "E7": 4,
+    "G_chop": 7, "C_chop": 0, "D_chop": 2, "A_chop": 9,
+}
+
+_TIER_MAX_STRETCH: dict[str, int] = {
+    "beginner": 3,
+    "intermediate": 5,
+    "expert": 6,
 }
 
 
 class TestMandolinChordDictionary:
-    """Programmatic music-theory verification of every voicing in mandolin_chords.json."""
+    """Programmatic music-theory verification of every voicing across all 3 tiers."""
 
     def test_every_dictionary_chord_matches_expected_pitch_classes_and_stretch(self) -> None:
-        chord_dict = load_chord_dictionary()
-        default_cfg = TransposeConfig()
+        tiered_dict = load_tiered_chord_dictionary()
 
         # Ensure our test table covers every single chord in mandolin_chords.json.
-        assert set(chord_dict.keys()) == set(_EXPECTED_CHORD_PCS.keys())
+        assert set(tiered_dict.keys()) == set(_EXPECTED_CHORD_PCS.keys())
 
-        for symbol, frets in chord_dict.items():
+        for symbol, tier_map in tiered_dict.items():
             expected_pcs = _EXPECTED_CHORD_PCS[symbol]
             root_pc = _EXPECTED_ROOT_PC[symbol]
 
-            midi_pitches = [
-                MANDOLIN_OPEN_MIDI[idx] + fret
-                for idx, fret in enumerate(frets)
-                if fret is not None
-            ]
-            actual_pcs = {p % 12 for p in midi_pitches}
+            for tier, frets in tier_map.items():
+                midi_pitches = [
+                    MANDOLIN_OPEN_MIDI[idx] + fret
+                    for idx, fret in enumerate(frets)
+                    if fret is not None
+                ]
+                actual_pcs = {p % 12 for p in midi_pitches}
 
-            # Every sounded note must belong to the chord's pitch classes.
-            assert actual_pcs.issubset(expected_pcs), (
-                f"Chord '{symbol}' voicing {frets} produced invalid pitch classes "
-                f"{actual_pcs} (expected subset of {expected_pcs})."
-            )
-            # Root must be present.
-            assert root_pc in actual_pcs, (
-                f"Chord '{symbol}' voicing {frets} is missing root pitch class {root_pc}."
-            )
-            # Dominant 7ths must include the minor 7th; triads must include all 3 tones.
-            if symbol.endswith("7"):
-                minor_7th_pc = (root_pc + 10) % 12
-                assert minor_7th_pc in actual_pcs, (
-                    f"Dominant 7th '{symbol}' voicing {frets} is missing minor 7th."
+                assert actual_pcs.issubset(expected_pcs), (
+                    f"Chord '{symbol}.{tier}' voicing {frets} produced invalid pitch classes "
+                    f"{actual_pcs} (expected subset of {expected_pcs})."
                 )
-            else:
-                assert actual_pcs == expected_pcs, (
-                    f"Triad '{symbol}' voicing {frets} has incomplete pitch classes "
-                    f"{actual_pcs} != {expected_pcs}."
+                assert root_pc in actual_pcs, (
+                    f"Chord '{symbol}.{tier}' voicing {frets} is missing root pc {root_pc}."
                 )
+                if symbol.endswith("7"):
+                    minor_7th_pc = (root_pc + 10) % 12
+                    assert minor_7th_pc in actual_pcs, (
+                        f"Dominant 7th '{symbol}.{tier}' voicing {frets} missing minor 7th."
+                    )
+                else:
+                    assert actual_pcs == expected_pcs, (
+                        f"Triad '{symbol}.{tier}' voicing {frets} has incomplete pcs "
+                        f"{actual_pcs} != {expected_pcs}."
+                    )
 
-            # Physical stretch check against default max_chord_stretch.
-            fretted = [f for f in frets if f is not None and f > 0]
-            if len(fretted) >= 2:
-                stretch = max(fretted) - min(fretted)
-                assert stretch <= default_cfg.max_chord_stretch, (
-                    f"Chord '{symbol}' voicing {frets} has stretch {stretch} > "
-                    f"{default_cfg.max_chord_stretch}."
-                )
+                fretted = [f for f in frets if f is not None and f > 0]
+                if len(fretted) >= 2:
+                    stretch = max(fretted) - min(fretted)
+                    max_allowed = _TIER_MAX_STRETCH[tier]
+                    assert stretch <= max_allowed, (
+                        f"Chord '{symbol}.{tier}' voicing {frets} has stretch {stretch} > {max_allowed}."
+                    )
 
 
 class TestChordReducer:
-    """Tests for algorithmic 6-to-4 pitch reduction and dictionary override behavior."""
+    """Tests for algorithmic N-to-M pitch reduction, tier lookup, and extension simplification."""
 
     def test_guitar_open_g_major_reduces_cleanly_without_dictionary(self) -> None:
-        # 6-string guitar open G major: G2(43), B2(47), D3(50), G3(55), B3(59), G4(67)
         pitches = [43, 47, 50, 55, 59, 67]
         retained, dropped = reduce_pitches(pitches, target_count=4)
 
         assert len(retained) == 4
         assert len(dropped) == 2
-        assert 67 in retained  # Mandatory melody (highest)
-        assert 43 in retained  # Root / bass (lowest)
-        retained_pcs = {p % 12 for p in retained}
-        assert retained_pcs == {7, 11, 2}  # Complete G-B-D triad
+        assert 67 in retained
+        assert 43 in retained
+        assert {p % 12 for p in retained} == {7, 11, 2}
 
     def test_reduction_prioritizes_guide_tones_over_fifth_and_doublings(self) -> None:
-        # C9-like 6-note voicing: C3(48), G3(55), Bb3(58), E4(64), G4(67), D5(74)
-        # Highest=74 (D, 9th), Lowest=48 (C, root).
-        # Guide tones: E4(64, +4) and Bb3(58, +10) MUST beat both G3(55, +7) and G4(67, +7).
         retained, dropped = reduce_pitches([48, 55, 58, 64, 67, 74], target_count=4)
         assert retained == (48, 58, 64, 74)
         assert dropped == (55, 67)
@@ -230,6 +214,15 @@ class TestChordReducer:
         )
         assert reduced.used_dictionary_voicing is False
         assert reduced.dictionary_placements is None
+
+    def test_simplify_chord_symbol_strips_extensions(self) -> None:
+        assert simplify_chord_symbol("Cmaj7") == "C"
+        assert simplify_chord_symbol("G6") == "G"
+        assert simplify_chord_symbol("Dsus4") == "D"
+        assert simplify_chord_symbol("Am7") == "Am"
+        assert simplify_chord_symbol("Em9") == "Em"
+        assert simplify_chord_symbol("D/F#") == "D"
+        assert simplify_chord_symbol("G_chop") == "G"
 
     def test_invalid_target_count_raises(self) -> None:
         with pytest.raises(ValueError):

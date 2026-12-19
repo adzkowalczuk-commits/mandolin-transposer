@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   applyFingeringOverrides,
   fetchHealth,
+  fetchSkillPresets,
   transposeScoreIR,
 } from "./api/client";
 import { AlphaTabViewer } from "./components/AlphaTabViewer";
@@ -12,12 +13,14 @@ import { InputPanel } from "./components/InputPanel";
 import {
   DEFAULT_TRANSPOSE_CONFIG,
   type EventOverride,
+  type SkillPresetInfo,
   type TransposeConfig,
   type TransposeResponse,
 } from "./types/transposer";
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<TransposeConfig>(DEFAULT_TRANSPOSE_CONFIG);
+  const [presets, setPresets] = useState<SkillPresetInfo[]>([]);
   const [result, setResult] = useState<TransposeResponse | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,22 +35,40 @@ export const App: React.FC = () => {
       .catch(() => {
         if (active) setApiStatus("offline");
       });
+    fetchSkillPresets()
+      .then((list) => {
+        if (active) setPresets(list);
+      })
+      .catch(() => {
+        // Local SKILL_PRESET_CONFIGS fallback handles offline startup
+      });
     return () => {
       active = false;
     };
   }, []);
 
-  const handleReapplyConfig = async () => {
+  const reapplyWithConfig = async (nextConfig: TransposeConfig) => {
     if (!result) return;
     setError(null);
     setIsBusy(true);
     try {
-      const updated = await transposeScoreIR(result.source_score, config);
+      const updated = await transposeScoreIR(result.source_score, nextConfig);
       setResult(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to re-transpose score.");
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const handleReapplyConfig = async () => {
+    await reapplyWithConfig(config);
+  };
+
+  const handleSelectPreset = async (nextConfig: TransposeConfig) => {
+    setConfig(nextConfig);
+    if (result) {
+      await reapplyWithConfig(nextConfig);
     }
   };
 
@@ -146,9 +167,14 @@ export const App: React.FC = () => {
           <div className="sticky top-6">
             <ConfigSidebar
               config={config}
+              presets={presets}
               hasScore={result !== null}
               isBusy={isBusy}
+              appliedSemitoneShift={result?.transposed_score.applied_semitone_shift ?? 0}
+              detectedKeyBefore={result?.transposed_score.detected_key_before ?? null}
+              effectiveKeyAfter={result?.transposed_score.effective_key_after ?? null}
               onChange={setConfig}
+              onSelectPreset={handleSelectPreset}
               onReapply={handleReapplyConfig}
             />
           </div>

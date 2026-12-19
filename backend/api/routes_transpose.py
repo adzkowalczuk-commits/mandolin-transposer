@@ -14,6 +14,8 @@ from backend.api.schemas import (
     ChordDictionaryResponse,
     HealthResponse,
     InspectResponse,
+    PresetsResponse,
+    SkillPresetInfo,
     TrackOrPartInfo,
     TransposeAsciiRequest,
     TransposeOverrideRequest,
@@ -27,6 +29,7 @@ from backend.exporters.ascii_mando import export_ascii_mandolin
 from backend.exporters.musicxml_mando import export_musicxml_mandolin
 from backend.models.score_ir import (
     MANDOLIN_OPEN_MIDI,
+    ChordVoicingTier,
     MandolinPlacement,
     ScoreIR,
     TransposeConfig,
@@ -99,10 +102,46 @@ def api_health_check() -> HealthResponse:
     return HealthResponse(status="ok", version="0.1.0")
 
 
+@router.get("/presets", response_model=PresetsResponse)
+def get_skill_presets() -> PresetsResponse:
+    """Return canonical ``beginner``, ``intermediate``, and ``expert`` configuration presets."""
+    return PresetsResponse(
+        presets=[
+            SkillPresetInfo(
+                id="beginner",
+                label="Beginner",
+                description=(
+                    "First-position frets (<=7), easy 3-fret stretch, open chords, "
+                    "simplified extensions, fewer passing chords, and clean melody/double-stops."
+                ),
+                config=TransposeConfig.for_skill_level("beginner"),
+            ),
+            SkillPresetInfo(
+                id="intermediate",
+                label="Intermediate",
+                description=(
+                    "Balanced open and closed voicings up to fret 12, full 4-course chords, "
+                    "and preserved guitar techniques."
+                ),
+                config=TransposeConfig.for_skill_level("intermediate"),
+            ),
+            SkillPresetInfo(
+                id="expert",
+                label="Expert",
+                description=(
+                    "Full 20-fret neck range, closed bluegrass chop voicings, wide stretches, "
+                    "and minimal hand-position constraints."
+                ),
+                config=TransposeConfig.for_skill_level("expert"),
+            ),
+        ]
+    )
+
+
 @router.get("/chords", response_model=ChordDictionaryResponse)
-def get_chord_dictionary() -> ChordDictionaryResponse:
+def get_chord_dictionary(tier: ChordVoicingTier = "intermediate") -> ChordDictionaryResponse:
     """Return all verified mandolin chord voicings from ``mandolin_chords.json``."""
-    raw_dict = load_chord_dictionary()
+    raw_dict = load_chord_dictionary(tier=tier)
     entries = [
         ChordDictionaryEntry(
             symbol=symbol,

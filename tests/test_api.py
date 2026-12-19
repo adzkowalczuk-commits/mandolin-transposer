@@ -201,3 +201,42 @@ class TestTransposerAPI:
         )
         assert oob_resp.status_code == 422
 
+    def test_get_presets_returns_beginner_intermediate_expert(self) -> None:
+        resp = client.get("/api/presets")
+        assert resp.status_code == 200
+        presets = resp.json()["presets"]
+        assert [p["id"] for p in presets] == ["beginner", "intermediate", "expert"]
+        beg = presets[0]["config"]
+        assert beg["max_fret"] == 7
+        assert beg["simplify_chord_extensions"] is True
+        assert beg["reduce_passing_chords"] is True
+
+    def test_transpose_ascii_honors_beginner_preset_and_auto_open_key(self) -> None:
+        resp = client.post(
+            "/api/transpose/ascii",
+            json={
+                "tab_text": SAMPLE_FOLK_TAB,
+                "config": {
+                    "skill_level": "beginner",
+                    "max_fret": 7,
+                    "preferred_max_fret": 5,
+                    "max_chord_stretch": 3,
+                    "max_simultaneous_notes": 2,
+                    "chord_voicing_tier": "beginner",
+                    "simplify_chord_extensions": True,
+                    "reduce_passing_chords": True,
+                    "strip_techniques": True,
+                    "auto_open_key": True,
+                },
+            },
+        )
+        assert resp.status_code == 200
+        ts = resp.json()["transposed_score"]
+        assert ts["config"]["skill_level"] == "beginner"
+        for m in ts["measures"]:
+            for ev in m["events"]:
+                for p in ev["placements"]:
+                    assert p["fret"] <= 7
+                    assert p["technique"] is None
+
+

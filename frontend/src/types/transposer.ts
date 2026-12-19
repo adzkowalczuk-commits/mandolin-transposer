@@ -1,6 +1,8 @@
 export type TuningPresetName = "standard" | "drop_d" | "dadgad" | "eb";
 export type OctaveMode = "phrase_aware" | "note_level";
 export type TechniqueType = "hammer_on" | "pull_off" | "slide" | "bend" | "mute";
+export type ChordVoicingTier = "beginner" | "intermediate" | "expert";
+export type SkillLevel = ChordVoicingTier | "custom";
 
 export interface TuningSpec {
   name: string;
@@ -9,30 +11,105 @@ export interface TuningSpec {
 }
 
 export interface TransposeConfig {
+  skill_level: SkillLevel;
   octave_mode: OctaveMode;
   phrase_rest_gap_beats: number;
   max_fret: number;
   preferred_max_fret: number;
   max_chord_stretch: number;
+  max_simultaneous_notes: number;
+  chord_voicing_tier: ChordVoicingTier;
   use_chord_dictionary: boolean;
+  strip_techniques: boolean;
+  simplify_fast_ornaments: boolean;
+  simplify_chord_extensions: boolean;
+  reduce_passing_chords: boolean;
+  auto_open_key: boolean;
+  max_key_shift_semitones: number;
+  semitone_shift: number;
   open_course_bonus: number;
   hand_shift_weight: number;
   chord_stretch_weight: number;
   ascii_line_width: number;
 }
 
-export const DEFAULT_TRANSPOSE_CONFIG: TransposeConfig = {
-  octave_mode: "phrase_aware",
-  phrase_rest_gap_beats: 2.0,
-  max_fret: 15,
-  preferred_max_fret: 7,
-  max_chord_stretch: 5,
-  use_chord_dictionary: true,
-  open_course_bonus: -1.5,
-  hand_shift_weight: 1.2,
-  chord_stretch_weight: 0.8,
-  ascii_line_width: 80,
+export const SKILL_PRESET_CONFIGS: Record<ChordVoicingTier, TransposeConfig> = {
+  beginner: {
+    skill_level: "beginner",
+    octave_mode: "phrase_aware",
+    phrase_rest_gap_beats: 2.0,
+    max_fret: 7,
+    preferred_max_fret: 5,
+    max_chord_stretch: 3,
+    max_simultaneous_notes: 2,
+    chord_voicing_tier: "beginner",
+    use_chord_dictionary: true,
+    strip_techniques: true,
+    simplify_fast_ornaments: true,
+    simplify_chord_extensions: true,
+    reduce_passing_chords: true,
+    auto_open_key: false,
+    max_key_shift_semitones: 2,
+    semitone_shift: 0,
+    open_course_bonus: -3.0,
+    hand_shift_weight: 2.5,
+    chord_stretch_weight: 1.2,
+    ascii_line_width: 80,
+  },
+  intermediate: {
+    skill_level: "intermediate",
+    octave_mode: "phrase_aware",
+    phrase_rest_gap_beats: 2.0,
+    max_fret: 12,
+    preferred_max_fret: 7,
+    max_chord_stretch: 5,
+    max_simultaneous_notes: 4,
+    chord_voicing_tier: "intermediate",
+    use_chord_dictionary: true,
+    strip_techniques: false,
+    simplify_fast_ornaments: false,
+    simplify_chord_extensions: false,
+    reduce_passing_chords: false,
+    auto_open_key: false,
+    max_key_shift_semitones: 2,
+    semitone_shift: 0,
+    open_course_bonus: -1.5,
+    hand_shift_weight: 1.2,
+    chord_stretch_weight: 0.8,
+    ascii_line_width: 80,
+  },
+  expert: {
+    skill_level: "expert",
+    octave_mode: "phrase_aware",
+    phrase_rest_gap_beats: 2.0,
+    max_fret: 20,
+    preferred_max_fret: 12,
+    max_chord_stretch: 6,
+    max_simultaneous_notes: 4,
+    chord_voicing_tier: "expert",
+    use_chord_dictionary: true,
+    strip_techniques: false,
+    simplify_fast_ornaments: false,
+    simplify_chord_extensions: false,
+    reduce_passing_chords: false,
+    auto_open_key: false,
+    max_key_shift_semitones: 2,
+    semitone_shift: 0,
+    open_course_bonus: 0.0,
+    hand_shift_weight: 0.7,
+    chord_stretch_weight: 0.5,
+    ascii_line_width: 80,
+  },
 };
+
+export const DEFAULT_TRANSPOSE_CONFIG: TransposeConfig = SKILL_PRESET_CONFIGS.intermediate;
+
+export interface SkillPresetInfo {
+  id: ChordVoicingTier;
+  label: string;
+  description: string;
+  config: TransposeConfig;
+}
 
 export interface NoteEvent {
   midi_pitch: number;
@@ -96,6 +173,9 @@ export interface TransposedScore {
   config: TransposeConfig;
   measures: TransposedMeasure[];
   summary_warnings: string[];
+  applied_semitone_shift: number;
+  detected_key_before: string | null;
+  effective_key_after: string | null;
 }
 
 export interface HealthResponse {
