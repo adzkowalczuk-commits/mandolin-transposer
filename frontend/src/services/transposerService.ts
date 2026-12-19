@@ -1,0 +1,153 @@
+import {
+  resolveTuningPreset,
+  SKILL_PRESETS,
+  TranspositionError,
+} from "../engine/models";
+import { overridePlacement, transposeScore } from "../engine/pipeline";
+import { exportAsciiMandolin } from "../exporters/asciiMando";
+import { exportMusicxmlMandolin } from "../exporters/musicxmlMando";
+import { inspectAlphaTabBytes, parseAlphaTabBytes } from "../parsers/alphaTabParser";
+import { parseAsciiGuitarTab } from "../parsers/asciiTab";
+import { inspectMidiBytes, parseMidiBytes } from "../parsers/midiParser";
+import type {
+  EventOverride,
+  InspectResponse,
+  ScoreIR,
+  SkillPresetInfo,
+  TransposeConfig,
+  TransposeOverrideResponse,
+  TransposeResponse,
+  TransposedScore,
+  TuningPresetName,
+} from "../types/transposer";
+
+const ALPHATAB_EXTS = new Set(["gp3", "gp4", "gp5", "gpx", "gp", "xml", "musicxml", "mxl"]);
+const MIDI_EXTS = new Set(["mid", "midi"]);
+const ASCII_EXTS = new Set(["txt", "tab"]);
+
+function getExtension(filename: string): string {
+  return filename.split(".").pop()?.toLowerCase() ?? "";
+}
+
+export function getLocalSkillPresets(): SkillPresetInfo[] {
+  return [...SKILL_PRESETS];
+}
+
+export function transposeScoreLocal(
+  score: ScoreIR,
+  config: TransposeConfig,
+): TransposeResponse {
+  const transposed = transposeScore(score, config);
+  return {
+    source_score: score,
+    transposed_score: transposed,
+    ascii_tab: exportAsciiMandolin(transposed),
+    musicxml: exportMusicxmlMandolin(transposed),
+  };
+}
+
+export function transposeAsciiLocal(params: {
+  tabText: string;
+  title?: string;
+  artist?: string;
+  tuningPreset?: TuningPresetName;
+  capo?: number;
+  config: TransposeConfig;
+}): TransposeResponse {
+  const tuning = params.tuningPreset
+    ? resolveTuningPreset(params.tuningPreset, params.capo ?? 0)
+    : null;
+  const score = parseAsciiGuitarTab(params.tabText, {
+    title: params.title,
+    artist: params.artist,
+    tuning,
+    capo: params.capo,
+  });
+  return transposeScoreLocal(score, params.config);
+}
+
+export async function inspectFileLocal(file: File): Promise<InspectResponse> {
+  const ext = getExtension(file.name);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+
+  if (ALPHATAB_EXTS.has(ext)) {
+    return inspectAlphaTabBytes(bytes, file.name);
+  }
+  if (MIDI_EXTS.has(ext)) {
+    return inspectMidiBytes(bytes, file.name);
+  }
+  if (ASCII_EXTS.has(ext)) {
+    const text = new TextDecoder().decode(bytes);
+    const score = parseAsciiGuitarTab(text);
+    return {
+      filename: file.name,
+      format: "ascii_tab",
+      title: score.title,
+      artist: score.artist,
+      tracks: [
+        {
+          index: 0,
+          name: score.source_tuning.name,
+          is_percussion: false,
+          string_count: score.source_tuning.open_midi_pitches.length,
+          instrument: null,
+          capo: score.source_tuning.capo,
+          measure_count: score.measures.length,
+        },
+      ],
+    };
+  }
+
+  throw new TranspositionError(
+    `Unsupported file extension '.${ext}'. Supported: .gp3-.gp, .musicxml, .xml, .mxl, .mid, .midi, .txt, .tab.`,
+  );
+}
+
+export async function transposeFileLocal(params: {
+  file: File;
+  trackIndex?: number | null;
+  config: TransposeConfig;
+  tuningPreset?: TuningPresetName | null;
+  capo?: number | null;
+}): Promise<TransposeResponse> {
+  const ext = getExtension(params.file.name);
+  const bytes = new Uint8Array(await params.file.arrayBuffer());
+  const tuningOverride = params.tuningPreset
+    ? resolveTuningPreset(params.tuningPreset, params.capo ?? 0)
+    : null;
+
+  let score: ScoreIR;
+  if (ALPHATAB_EXTS.has(ext)) {
+    score = parseAlphaTabBytes(bytes, params.file.name, {
+      trackIndex: params.trackIndex,
+      tuningOverride,
+    });
+  } else if (MIDI_EXTS.has(ext)) {
+    score = parseMidiBytes(bytes, params.file.name, {
+      trackIndex: params.trackIndex,
+      tuningOverride,
+    });
+  } else if (ASCII_EXTS.has(ext)) {
+    const text = new TextDecoder().decode(bytes);
+    score = parseAsciiGuitarTab(text, {
+      tuning: tuningOverride,
+      capo: params.capo,
+    });
+  } else {
+    throw new TranspositionError(`Unsupported file extension '.${ext}'.`);
+  }
+
+  return transposeScoreLocal(score, params.config);
+}
+
+export function applyOverridesLocal(
+  transposedScore: TransposedScore,
+  overrides: readonly EventOverride[],
+): TransposeOverrideResponse {
+  const updated = overridePlacement(transposedScore, overrides);
+  return {
+    transposed_score: updated,
+    ascii_tab: exportAsciiMandolin(updated),
+    musicxml: exportMusicxmlMandolin(updated),
+  };
+}

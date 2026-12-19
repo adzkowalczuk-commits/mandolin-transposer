@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  fetchOmrJobStatus,
-  inspectScoreFile,
-  submitOmrJob,
-  transposeAsciiTab,
-  transposeScoreFile,
-} from "../api/client";
+  getSavedOmrServerUrl,
+  pollRemoteOmrJob,
+  saveOmrServerUrl,
+  submitRemoteOmrJob,
+} from "../services/remoteOmrClient";
+import {
+  inspectFileLocal,
+  transposeAsciiLocal,
+  transposeFileLocal,
+} from "../services/transposerService";
 import type {
   InspectResponse,
   OMRJobStatusResponse,
@@ -54,7 +58,8 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   const [inspectInfo, setInspectInfo] = useState<InspectResponse | null>(null);
   const [selectedTrackIdx, setSelectedTrackIdx] = useState<number>(0);
 
-  // OMR job state
+  // Optional Remote OMR state
+  const [omrServerUrl, setOmrServerUrl] = useState<string>(() => getSavedOmrServerUrl());
   const [omrFile, setOmrFile] = useState<File | null>(null);
   const [omrJob, setOmrJob] = useState<OMRJobStatusResponse | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -67,12 +72,12 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     };
   }, []);
 
-  const handleAsciiSubmit = async (e: React.FormEvent) => {
+  const handleAsciiSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onError(null);
     onBusyChange(true);
     try {
-      const result = await transposeAsciiTab({
+      const result = transposeAsciiLocal({
         tabText,
         tuningPreset: tuningPreset || undefined,
         capo: capo > 0 ? capo : undefined,
@@ -94,7 +99,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
 
     onBusyChange(true);
     try {
-      const info = await inspectScoreFile(file);
+      const info = await inspectFileLocal(file);
       setInspectInfo(info);
       const firstPitched = info.tracks.find((t) => !t.is_percussion);
       setSelectedTrackIdx(firstPitched ? firstPitched.index : 0);
@@ -110,7 +115,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     onError(null);
     onBusyChange(true);
     try {
-      const result = await transposeScoreFile({
+      const result = await transposeFileLocal({
         file: selectedFile,
         trackIndex: selectedTrackIdx,
         config,
@@ -128,9 +133,15 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   const handleOmrSubmit = async () => {
     if (!omrFile) return;
     onError(null);
+    const savedUrl = saveOmrServerUrl(omrServerUrl);
+    setOmrServerUrl(savedUrl);
     onBusyChange(true);
     try {
-      const created = await submitOmrJob({ file: omrFile, config });
+      const created = await submitRemoteOmrJob({
+        serverUrl: savedUrl,
+        file: omrFile,
+        config,
+      });
       setOmrJob(created);
 
       if (pollTimerRef.current !== null) {
@@ -138,7 +149,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
       }
       pollTimerRef.current = window.setInterval(async () => {
         try {
-          const latest = await fetchOmrJobStatus(created.job_id);
+          const latest = await pollRemoteOmrJob(savedUrl, created.job_id);
           setOmrJob(latest);
           if (latest.status === "completed") {
             if (pollTimerRef.current !== null) {
@@ -155,7 +166,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
               pollTimerRef.current = null;
             }
             onBusyChange(false);
-            onError(latest.error || "OMR recognition failed.");
+            onError(latest.error || "Remote OMR recognition failed.");
           }
         } catch (pollErr) {
           if (pollTimerRef.current !== null) {
@@ -163,24 +174,24 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             pollTimerRef.current = null;
           }
           onBusyChange(false);
-          onError(pollErr instanceof Error ? pollErr.message : "Failed to poll OMR job.");
+          onError(pollErr instanceof Error ? pollErr.message : "Failed to poll remote OMR job.");
         }
       }, 1500);
     } catch (err) {
       onBusyChange(false);
-      onError(err instanceof Error ? err.message : "Failed to start OMR job.");
+      onError(err instanceof Error ? err.message : "Failed to start remote OMR job.");
     }
   };
 
   return (
     <section className="no-print rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-3">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {(
             [
               ["ascii", "Paste ASCII TAB"],
               ["file", "Guitar Pro / MusicXML / MIDI"],
-              ["omr", "PDF / Image Scan (OMR)"],
+              ["omr", "Remote PDF / Image OMR"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -265,14 +276,14 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             <span className="text-sm font-medium text-stone-700">
               {selectedFile
                 ? `Selected: ${selectedFile.name}`
-                : "Click to upload .gp3, .gp4, .gp5, .musicxml, .xml, .mxl, .mid, or .txt"}
+                : "Click to open .gp3–.gp8, .gpx, .musicxml, .xml, .mxl, .mid, or .txt (100% offline)"}
             </span>
             <span className="mt-1 text-xs text-stone-500">
-              Multi-track files will be inspected so you can pick the guitar track.
+              Parsed directly in your browser using alphaTab &amp; @tonejs/midi — no server upload.
             </span>
             <input
               type="file"
-              accept=".gp3,.gp4,.gp5,.xml,.musicxml,.mxl,.mid,.midi,.txt,.tab"
+              accept=".gp3,.gp4,.gp5,.gpx,.gp,.xml,.musicxml,.mxl,.mid,.midi,.txt,.tab"
               className="hidden"
               onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
             />
@@ -318,6 +329,25 @@ export const InputPanel: React.FC<InputPanelProps> = ({
 
       {activeTab === "omr" && (
         <div className="space-y-4">
+          <div className="rounded-lg border border-stone-200 bg-stone-50 p-3 text-xs">
+            <label className="block font-medium text-stone-700">
+              Remote OMR Server URL (optional online feature)
+            </label>
+            <div className="mt-1.5 flex gap-2">
+              <input
+                type="url"
+                value={omrServerUrl}
+                onChange={(e) => setOmrServerUrl(e.target.value)}
+                onBlur={() => setOmrServerUrl(saveOmrServerUrl(omrServerUrl))}
+                placeholder="http://127.0.0.1:8000"
+                className="flex-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs text-stone-900"
+              />
+            </div>
+            <p className="mt-1 text-[11px] text-stone-500">
+              Point to your local or LAN FastAPI backend running homr. Saved in localStorage.
+            </p>
+          </div>
+
           <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-stone-300 bg-stone-50 p-6 text-center transition hover:border-amber-500 hover:bg-amber-50/40">
             <span className="text-sm font-medium text-stone-700">
               {omrFile
@@ -325,7 +355,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
                 : "Drop or select a Sheet Music PDF or Image (.pdf, .png, .jpg, .webp, .tif)"}
             </span>
             <span className="mt-1 text-xs text-stone-500">
-              Runs PyMuPDF rasterization + isolated homr OMR asynchronously.
+              Requires an online connection to your configured Remote OMR Server.
             </span>
             <input
               type="file"
@@ -347,17 +377,15 @@ export const InputPanel: React.FC<InputPanelProps> = ({
                 {omrJob.page_count ? ` (${omrJob.page_count} page(s))` : ""}
               </div>
             ) : (
-              <span className="text-xs text-stone-500">
-                Up to 12 pages per PDF at 300 DPI.
-              </span>
+              <span className="text-xs text-stone-500">Up to 12 pages per PDF at 300 DPI.</span>
             )}
             <button
               type="button"
-              disabled={isBusy || !omrFile}
+              disabled={isBusy || !omrFile || !omrServerUrl.trim()}
               onClick={handleOmrSubmit}
               className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
             >
-              {isBusy ? "Recognizing..." : "Run OMR & Transpose"}
+              {isBusy ? "Recognizing..." : "Run Remote OMR"}
             </button>
           </div>
         </div>

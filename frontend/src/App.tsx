@@ -1,58 +1,78 @@
 import React, { useEffect, useState } from "react";
-import {
-  applyFingeringOverrides,
-  fetchHealth,
-  fetchSkillPresets,
-  transposeScoreIR,
-} from "./api/client";
 import { AlphaTabViewer } from "./components/AlphaTabViewer";
 import { ConfigSidebar } from "./components/ConfigSidebar";
 import { ExportToolbar } from "./components/ExportToolbar";
 import { FingeringInspector } from "./components/FingeringInspector";
 import { InputPanel } from "./components/InputPanel";
+import { PwaStatusBar } from "./components/PwaStatusBar";
+import { SongbookDrawer } from "./components/SongbookDrawer";
+import {
+  deleteSongFromSongbook,
+  loadSongbook,
+  saveSongToSongbook,
+  type SavedSongEntry,
+} from "./services/songbookStorage";
+import {
+  applyOverridesLocal,
+  getLocalSkillPresets,
+  transposeFileLocal,
+  transposeScoreLocal,
+} from "./services/transposerService";
 import {
   DEFAULT_TRANSPOSE_CONFIG,
   type EventOverride,
-  type SkillPresetInfo,
   type TransposeConfig,
   type TransposeResponse,
 } from "./types/transposer";
 
+interface LaunchParamsLike {
+  files?: { getFile: () => Promise<File> }[];
+}
+
+interface LaunchQueueLike {
+  setConsumer: (consumer: (params: LaunchParamsLike) => void) => void;
+}
+
+declare global {
+  interface Window {
+    launchQueue?: LaunchQueueLike;
+  }
+}
+
 export const App: React.FC = () => {
+  const presets = getLocalSkillPresets();
   const [config, setConfig] = useState<TransposeConfig>(DEFAULT_TRANSPOSE_CONFIG);
-  const [presets, setPresets] = useState<SkillPresetInfo[]>([]);
   const [result, setResult] = useState<TransposeResponse | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">("checking");
+  const [songbookOpen, setSongbookOpen] = useState(false);
+  const [songs, setSongs] = useState<SavedSongEntry[]>(() => loadSongbook());
 
+  // ChromeOS / PWA File Handling API ("Open with Mandolin Transposer")
   useEffect(() => {
-    let active = true;
-    fetchHealth()
-      .then(() => {
-        if (active) setApiStatus("online");
-      })
-      .catch(() => {
-        if (active) setApiStatus("offline");
-      });
-    fetchSkillPresets()
-      .then((list) => {
-        if (active) setPresets(list);
-      })
-      .catch(() => {
-        // Local SKILL_PRESET_CONFIGS fallback handles offline startup
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (!window.launchQueue) return;
+    window.launchQueue.setConsumer((launchParams) => {
+      const handle = launchParams.files?.[0];
+      if (!handle) return;
+      handle
+        .getFile()
+        .then((file) => transposeFileLocal({ file, config }))
+        .then((res) => {
+          setResult(res);
+          setError(null);
+        })
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : "Failed to open launched file.");
+        });
+    });
+  }, [config]);
 
-  const reapplyWithConfig = async (nextConfig: TransposeConfig) => {
+  const reapplyWithConfig = (nextConfig: TransposeConfig) => {
     if (!result) return;
     setError(null);
     setIsBusy(true);
     try {
-      const updated = await transposeScoreIR(result.source_score, nextConfig);
+      const updated = transposeScoreLocal(result.source_score, nextConfig);
       setResult(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to re-transpose score.");
@@ -61,14 +81,14 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleReapplyConfig = async () => {
-    await reapplyWithConfig(config);
+  const handleReapplyConfig = () => {
+    reapplyWithConfig(config);
   };
 
-  const handleSelectPreset = async (nextConfig: TransposeConfig) => {
+  const handleSelectPreset = (nextConfig: TransposeConfig) => {
     setConfig(nextConfig);
     if (result) {
-      await reapplyWithConfig(nextConfig);
+      reapplyWithConfig(nextConfig);
     }
   };
 
@@ -77,7 +97,7 @@ export const App: React.FC = () => {
     setError(null);
     setIsBusy(true);
     try {
-      const updated = await applyFingeringOverrides(result.transposed_score, [override]);
+      const updated = applyOverridesLocal(result.transposed_score, [override]);
       setResult({
         ...result,
         transposed_score: updated.transposed_score,
@@ -91,38 +111,43 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSaveToSongbook = () => {
+    if (!result) return;
+    try {
+      saveSongToSongbook(result.source_score, config);
+      setSongs(loadSongbook());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save to local songbook.");
+    }
+  };
+
+  const handleLoadFromSongbook = (entry: SavedSongEntry) => {
+    setConfig(entry.config);
+    setError(null);
+    try {
+      setResult(transposeScoreLocal(entry.source_score, entry.config));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load saved song.");
+    }
+  };
+
+  const handleDeleteFromSongbook = (id: string) => {
+    setSongs(deleteSongFromSongbook(id));
+  };
+
   return (
     <div className="min-h-screen bg-stone-50 text-stone-900">
       <header className="no-print border-b border-stone-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-lg font-bold tracking-tight text-stone-900">
                 Guitar &rarr; 8-String Mandolin Transposer
               </h1>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                  apiStatus === "online"
-                    ? "bg-emerald-100 text-emerald-800"
-                    : apiStatus === "offline"
-                      ? "bg-red-100 text-red-800"
-                      : "bg-stone-100 text-stone-600"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    apiStatus === "online"
-                      ? "bg-emerald-600"
-                      : apiStatus === "offline"
-                        ? "bg-red-600"
-                        : "bg-stone-400"
-                  }`}
-                />
-                API {apiStatus}
-              </span>
+              <PwaStatusBar />
             </div>
             <p className="text-xs text-stone-500">
-              Phrase-aware octave folding · 6-to-4 chord reduction · Viterbi G3-D4-A4-E5 fretboard solver
+              100% In-Browser · Phrase-aware octave folding · 6-to-4 chord reduction · Viterbi G3-D4-A4-E5 solver
             </p>
           </div>
 
@@ -130,6 +155,9 @@ export const App: React.FC = () => {
             title={result?.transposed_score.title ?? null}
             asciiTab={result?.ascii_tab ?? null}
             musicxml={result?.musicxml ?? null}
+            onSaveToSongbook={handleSaveToSongbook}
+            onOpenSongbook={() => setSongbookOpen(true)}
+            songbookCount={songs.length}
           />
         </div>
       </header>
@@ -180,6 +208,14 @@ export const App: React.FC = () => {
           </div>
         </div>
       </main>
+
+      <SongbookDrawer
+        isOpen={songbookOpen}
+        songs={songs}
+        onClose={() => setSongbookOpen(false)}
+        onLoad={handleLoadFromSongbook}
+        onDelete={handleDeleteFromSongbook}
+      />
     </div>
   );
 };

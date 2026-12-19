@@ -1,0 +1,115 @@
+import { Midi } from "@tonejs/midi";
+import { describe, expect, it } from "vitest";
+import { getSkillPreset, guitarDropD } from "../engine/models";
+import { transposeScore } from "../engine/pipeline";
+import { exportAsciiMandolin } from "../exporters/asciiMando";
+import { exportMusicxmlMandolin } from "../exporters/musicxmlMando";
+import { inspectAlphaTabBytes, parseAlphaTabBytes } from "./alphaTabParser";
+import { parseAsciiGuitarTab, TabParseError } from "./asciiTab";
+import { inspectMidiBytes, MidiParseError, parseMidiBytes } from "./midiParser";
+
+const SAMPLE_FOLK_TAB = `Title: Wagon & Wheel <Test>
+Artist: Traditional
+Capo: 2
+
+   G     D     Em    C
+e|-3-----2-----0-----0-|
+B|-0-----3-----0-----1-|
+G|-0-----2-----0-----0-|
+D|-0-----0-----2-----2-|
+A|-2-----------2-----3-|
+E|-3-----------0-------|
+`;
+
+describe("asciiTab.ts", () => {
+  it("parses metadata, capo, chords, and double-digit frets", () => {
+    const score = parseAsciiGuitarTab(SAMPLE_FOLK_TAB);
+    expect(score.title).toBe("Wagon & Wheel <Test>");
+    expect(score.artist).toBe("Traditional");
+    expect(score.source_tuning.capo).toBe(2);
+    expect(score.measures[0].events.map((e) => e.chord_symbol)).toEqual(["G", "D", "Em", "C"]);
+    expect(Math.min(...score.measures[0].events[0].notes.map((n) => n.midi_pitch))).toBe(45);
+
+    const dropD = parseAsciiGuitarTab("e|---|\nB|---|\nG|---|\nD|-0-|\nA|-0-|\nD|-0-|\n");
+    expect(dropD.source_tuning.open_midi_pitches).toEqual(guitarDropD().open_midi_pitches);
+
+    expect(() => parseAsciiGuitarTab("")).toThrow(TabParseError);
+    expect(() => parseAsciiGuitarTab("no tab lines here")).toThrow(TabParseError);
+  });
+});
+
+describe("asciiMando.ts & musicxmlMando.ts", () => {
+  it("renders strictly aligned 4-line ASCII TAB and valid dual-staff MusicXML 4.0", () => {
+    const score = parseAsciiGuitarTab(SAMPLE_FOLK_TAB);
+    const transposed = transposeScore(score, getSkillPreset("intermediate"));
+
+    const ascii = exportAsciiMandolin(transposed);
+    const lines = ascii.split("\n");
+    const eIdx = lines.findIndex((l) => l.startsWith("E|"));
+    expect(eIdx).toBeGreaterThan(-1);
+    const staff = lines.slice(eIdx, eIdx + 4);
+    expect(new Set(staff.map((l) => l.length)).size).toBe(1);
+
+    const xml = exportMusicxmlMandolin(transposed);
+    expect(xml).toContain(`<score-partwise version="4.0">`);
+    expect(xml).toContain(`Wagon &amp; Wheel &lt;Test&gt;`);
+    expect(xml).toContain(`<staves>2</staves>`);
+    expect(xml).toContain(`<staff-lines>4</staff-lines>`);
+    expect(xml).toContain(`<midi-program>26</midi-program>`);
+    expect(xml).toContain(`<tuning-step>G</tuning-step><tuning-octave>3</tuning-octave>`);
+    expect(xml).toContain(`<tuning-step>E</tuning-step><tuning-octave>5</tuning-octave>`);
+    expect(xml).toContain(`<string>4</string><fret>0</fret>`);
+  });
+});
+
+describe("alphaTabParser.ts", () => {
+  it("inspects and parses MusicXML bytes via alphaTab ScoreLoader", () => {
+    const source = parseAsciiGuitarTab(SAMPLE_FOLK_TAB);
+    const xml = exportMusicxmlMandolin(transposeScore(source));
+    const bytes = new TextEncoder().encode(xml);
+
+    const info = inspectAlphaTabBytes(bytes, "wagon.musicxml");
+    expect(info.format).toBe("musicxml");
+    expect(info.tracks.length).toBeGreaterThanOrEqual(1);
+    expect(info.tracks[0].is_percussion).toBe(false);
+
+    const parsed = parseAlphaTabBytes(bytes, "wagon.musicxml");
+    expect(parsed.measures.length).toBeGreaterThanOrEqual(1);
+    expect(parsed.measures[0].events.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("midiParser.ts", () => {
+  it("inspects tracks, skips percussion, and parses MIDI notes into ScoreIR", () => {
+    const midi = new Midi();
+    midi.name = "Porch MIDI";
+    const drumTrack = midi.addTrack();
+    drumTrack.name = "Drums";
+    drumTrack.channel = 9;
+    drumTrack.addNote({ midi: 36, ticks: 0, durationTicks: 480 });
+
+    const guitarTrack = midi.addTrack();
+    guitarTrack.name = "Acoustic Guitar";
+    guitarTrack.channel = 0;
+    guitarTrack.addNote({ midi: 43, ticks: 0, durationTicks: 480 });
+    guitarTrack.addNote({ midi: 45, ticks: 480, durationTicks: 480 });
+    guitarTrack.addNote({ midi: 47, ticks: 960, durationTicks: 480 });
+    guitarTrack.addNote({ midi: 50, ticks: 1440, durationTicks: 480 });
+
+    const bytes = midi.toArray();
+    const info = inspectMidiBytes(bytes, "porch.mid");
+    expect(info.format).toBe("midi");
+    expect(info.tracks[0].is_percussion).toBe(true);
+    expect(info.tracks[1].is_percussion).toBe(false);
+
+    const parsed = parseMidiBytes(bytes, "porch.mid");
+    expect(parsed.measures[0].events.map((e) => e.notes[0].midi_pitch)).toEqual([43, 45, 47, 50]);
+
+    const transposed = transposeScore(parsed, getSkillPreset("beginner"));
+    expect(transposed.measures[0].events.map((e) => e.placements[0].midi_pitch)).toEqual([
+      55, 57, 59, 62,
+    ]);
+
+    expect(() => parseMidiBytes(new Uint8Array(), "empty.mid")).toThrow(MidiParseError);
+  });
+});
