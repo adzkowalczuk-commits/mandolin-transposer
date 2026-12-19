@@ -168,3 +168,46 @@ class TestOctaveFolder:
         folded = fold_score(score, cfg)
         assert [ev.notes[0].folded_midi for ev in folded] == [64, 55, 84]
         assert [ev.notes[0].octave_shift_applied for ev in folded] == [24, 0, -12]
+
+    def test_wide_two_octave_arpeggio_folds_bidirectionally_in_beginner_and_intermediate(
+        self,
+    ) -> None:
+        # C3(48) -> G3(55) -> C4(60) -> E4(64) -> G4(67) -> C5(72) -> E5(76) -> C6(84)
+        arpeggio = [48, 55, 60, 64, 67, 72, 76, 84]
+        score = ScoreIR(
+            title="Creep Arpeggio",
+            source_tuning=TuningSpec.guitar_standard(),
+            measures=(
+                _single_note_measure(1, arpeggio[:4]),
+                _single_note_measure(2, arpeggio[4:]),
+            ),
+        )
+        # Beginner (note_level, max_fret=6): C3(48) folds +12 -> 60, C6(84) folds -12 -> 72
+        beg_cfg = TransposeConfig.for_skill_level("beginner")
+        beg_folded = fold_score(score, beg_cfg)
+        beg_pitches = [ev.notes[0].folded_midi for ev in beg_folded]
+        assert beg_pitches == [60, 55, 60, 64, 67, 72, 76, 72]
+        assert beg_folded[0].notes[0].octave_shift_applied == 12
+        assert beg_folded[-1].notes[0].octave_shift_applied == -12
+
+        # Intermediate (phrase_aware, max_fret=12): phrase shifts +12 (min 48->60),
+        # and C6(84)+12=96 > ceiling(88) clamps down cleanly by -12 -> 84.
+        inter_cfg = TransposeConfig.for_skill_level("intermediate")
+        inter_folded = fold_score(score, inter_cfg)
+        inter_pitches = [ev.notes[0].folded_midi for ev in inter_folded]
+        assert all(55 <= p <= 76 + inter_cfg.max_fret for p in inter_pitches)
+        assert inter_pitches[0] == 60
+        assert inter_pitches[-1] == 84
+
+        # Dead-zone reachability test: C#4 (61) is unreachable when max_fret=5 (G3+6=61),
+        # so it folds +12 to C#5 (73 = A4+4) with a clear warning instead of failing.
+        dead_zone_score = ScoreIR(
+            title="Dead Zone",
+            source_tuning=TuningSpec.guitar_standard(),
+            measures=(_single_note_measure(1, [61]),),
+        )
+        dz_folded = fold_score(
+            dead_zone_score, TransposeConfig(octave_mode="phrase_aware", max_fret=5, preferred_max_fret=3)
+        )
+        assert dz_folded[0].notes[0].folded_midi == 73
+        assert any("Folded out-of-range note" in w for w in dz_folded[0].warnings)

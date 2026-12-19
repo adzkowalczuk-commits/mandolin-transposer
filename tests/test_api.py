@@ -207,7 +207,8 @@ class TestTransposerAPI:
         presets = resp.json()["presets"]
         assert [p["id"] for p in presets] == ["beginner", "intermediate", "expert"]
         beg = presets[0]["config"]
-        assert beg["max_fret"] == 5
+        assert beg["max_fret"] == 6
+        assert beg["octave_mode"] == "note_level"
         assert beg["preferred_max_fret"] == 3
         assert beg["max_chord_stretch"] == 2
         assert beg["max_simultaneous_notes"] == 1

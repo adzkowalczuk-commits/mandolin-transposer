@@ -283,7 +283,7 @@ describe("pipeline.ts presets & overrides", () => {
     expect(beg.measures[0].events.map((e) => e.chord_symbol)).toEqual(["G", null, "C"]);
     for (const ev of beg.measures[0].events) {
       for (const p of ev.placements) {
-        expect(p.fret).toBeLessThanOrEqual(5);
+        expect(p.fret).toBeLessThanOrEqual(6);
       }
       if (!ev.used_dictionary_voicing) {
         expect(ev.placements.length).toBeLessThanOrEqual(1);
@@ -312,11 +312,14 @@ describe("pipeline.ts presets & overrides", () => {
   it("beginner reduces double-stop riff to single melody, prefers open strings, strips techniques, and auto-shifts key", () => {
     const begPreset = getSkillPreset("beginner");
     expect(begPreset.max_simultaneous_notes).toBe(1);
-    expect(begPreset.max_fret).toBe(5);
+    expect(begPreset.octave_mode).toBe("note_level");
+    expect(begPreset.max_fret).toBe(6);
     expect(begPreset.preferred_max_fret).toBe(3);
     expect(begPreset.max_chord_stretch).toBe(2);
     expect(begPreset.auto_open_key).toBe(true);
+    expect(getSkillPreset("intermediate").octave_mode).toBe("phrase_aware");
     expect(getSkillPreset("intermediate").auto_open_key).toBe(false);
+    expect(getSkillPreset("expert").octave_mode).toBe("phrase_aware");
     expect(getSkillPreset("expert").auto_open_key).toBe(false);
 
     const score: ScoreIR = {
@@ -376,11 +379,33 @@ describe("pipeline.ts presets & overrides", () => {
 
     for (const ev of ts.measures[0].events) {
       expect(ev.placements).toHaveLength(1);
-      expect(ev.placements[0].fret).toBeLessThanOrEqual(5);
+      expect(ev.placements[0].fret).toBeLessThanOrEqual(6);
       expect(ev.placements[0].technique).toBeNull();
     }
 
     // Event 3 top note Bb4(70) - 1 = A4(69) -> open Course 2 fret 0
     expect([ts.measures[0].events[2].placements[0].course, ts.measures[0].events[2].placements[0].fret]).toEqual([2, 0]);
+  });
+
+  it("folds 2-octave Creep arpeggio (C3..E5 + C6) bidirectionally in beginner and intermediate without errors", () => {
+    const arpeggio = singleNoteScore([48, 55, 60, 64, 67, 72, 76, 84], "Creep Arpeggio");
+
+    // Beginner (note_level, max_fret=6, disable auto_open_key to assert exact pitches)
+    const begCfg = { ...getSkillPreset("beginner"), auto_open_key: false };
+    const begTs = transposeScore(arpeggio, begCfg);
+    const begPitches = begTs.measures[0].events.map((e) => e.placements[0].midi_pitch);
+    expect(begPitches).toEqual([60, 55, 60, 64, 67, 72, 76, 72]);
+    for (const ev of begTs.measures[0].events) {
+      expect(ev.placements[0].fret).toBeLessThanOrEqual(6);
+    }
+
+    // Intermediate (phrase_aware, max_fret=12)
+    const interTs = transposeScore(arpeggio, getSkillPreset("intermediate"));
+    const interPitches = interTs.measures[0].events.map((e) => e.placements[0].midi_pitch);
+    expect(interPitches[0]).toBe(60); // C3 shifted +12
+    expect(interPitches[interPitches.length - 1]).toBe(84); // C6+12=96 clamped -12 back to 84
+    for (const ev of interTs.measures[0].events) {
+      expect(ev.placements[0].fret).toBeLessThanOrEqual(12);
+    }
   });
 });

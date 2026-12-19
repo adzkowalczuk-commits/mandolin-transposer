@@ -24,6 +24,7 @@ import {
 import type {
   EventOverride,
   InspectResponse,
+  Measure,
   ScoreIR,
   SkillPresetInfo,
   TransposeConfig,
@@ -233,33 +234,94 @@ export async function transposePdfWithGemini(params: {
   config: TransposeConfig;
   signal?: AbortSignal;
 }): Promise<TransposeResponse> {
-  const rawScore = await extractScoreWithGemini({
-    file: params.file,
+  return transposeBatchWithGemini({
+    files: [params.file],
     apiKey: params.apiKey,
     model: params.model,
     scanHint: params.scanHint,
+    config: params.config,
     signal: params.signal,
   });
-  const fallbackTitle = params.file.name.replace(/\.[^.]+$/, "") || "Scanned Guitar Score";
-  const scoreIr = parseGeminiScoreJson(rawScore, fallbackTitle);
-  const geminiWarnings = extractGeminiWarnings(rawScore);
-  const result = transposeScoreLocal(scoreIr, params.config);
+}
 
-  if (geminiWarnings.length === 0) {
-    return result;
+export async function transposeBatchWithGemini(params: {
+  files: readonly File[];
+  apiKey: string;
+  model: GeminiModelId;
+  scanHint?: string;
+  config: TransposeConfig;
+  signal?: AbortSignal;
+  onProgress?: (pageIndex: number, totalPages: number, filename: string) => void;
+}): Promise<TransposeResponse> {
+  if (params.files.length === 0) {
+    throw new TranspositionError("No PDF or image files selected for Gemini Vision scanning.");
   }
 
-  const mergedWarnings = Array.from(
-    new Set([...geminiWarnings, ...result.transposed_score.summary_warnings]),
-  );
-  const updatedTransposed = {
-    ...result.transposed_score,
-    summary_warnings: mergedWarnings,
+  const orderedFiles =
+    params.files.length > 1
+      ? [...params.files].sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+        )
+      : [...params.files];
+
+  const totalPages = orderedFiles.length;
+  const combinedMeasures: Measure[] = [];
+  const combinedWarnings: string[] = [];
+  let title = orderedFiles[0].name.replace(/\.[^.]+$/, "") || "Scanned Guitar Score";
+  let artist: string | null = null;
+  let sourceTuning = resolveTuningPreset("standard", 0);
+  let measureCounter = 1;
+
+  for (let idx = 0; idx < totalPages; idx++) {
+    const file = orderedFiles[idx];
+    params.onProgress?.(idx + 1, totalPages, file.name);
+
+    const pagePrefix =
+      totalPages > 1 ? `Page ${idx + 1} of ${totalPages} (${file.name}).` : "";
+    const combinedHint = [pagePrefix, params.scanHint?.trim() ?? ""]
+      .filter((s) => s.length > 0)
+      .join(" ");
+
+    const rawScore = await extractScoreWithGemini({
+      file,
+      apiKey: params.apiKey,
+      model: params.model,
+      scanHint: combinedHint || undefined,
+      signal: params.signal,
+    });
+
+    const fallbackTitle = file.name.replace(/\.[^.]+$/, "") || "Scanned Guitar Score";
+    const pageScore = parseGeminiScoreJson(rawScore, fallbackTitle);
+    const pageWarnings = extractGeminiWarnings(rawScore);
+
+    if (idx === 0) {
+      title = pageScore.title;
+      artist = pageScore.artist;
+      sourceTuning = pageScore.source_tuning;
+    } else if (!artist && pageScore.artist) {
+      artist = pageScore.artist;
+    }
+
+    for (const m of pageScore.measures) {
+      combinedMeasures.push({
+        ...m,
+        number: measureCounter++,
+        tempo_bpm: measureCounter === 2 ? m.tempo_bpm : null,
+      });
+    }
+
+    for (const w of pageWarnings) {
+      combinedWarnings.push(totalPages > 1 ? `Page ${idx + 1}: ${w}` : w);
+    }
+  }
+
+  const mergedScore: ScoreIR = {
+    title,
+    artist,
+    source_tuning: sourceTuning,
+    measures: combinedMeasures,
   };
-  return {
-    ...result,
-    transposed_score: updatedTransposed,
-    ascii_tab: exportAsciiMandolin(updatedTransposed),
-  };
+
+  return attachExtraWarnings(transposeScoreLocal(mergedScore, params.config), combinedWarnings);
 }
 

@@ -1,7 +1,8 @@
-"""Phase 2A: Range-aware and phrase-aware octave folding for mandolin transposition.
+"""Phase 2A & Bidirectional Reachability Upgrade: Octave folding for mandolin transposition.
 
-Maps guitar MIDI pitches into the playable mandolin range ``[55, 76 + max_fret]``
-while preserving melodic contour across musical phrases.
+Maps guitar MIDI pitches into physically reachable mandolin frets ``0..max_fret``
+on the target tuning using bidirectional octave folding (``+12*k`` or ``-12*k``)
+in both ``phrase_aware`` and ``note_level`` modes.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from backend.models.score_ir import (
     TuningSpec,
     UnplayablePitchError,
 )
+
+_OCTAVE_CANDIDATE_SHIFTS: tuple[int, ...] = (-3, -2, -1, 0, 1, 2, 3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,25 +82,48 @@ def _valid_pitch_bounds(
     return min_valid, max_valid
 
 
-def _fold_single_pitch(
+def _is_pitch_reachable(
+    midi_pitch: int,
+    effective_open: tuple[int, ...],
+    max_fret: int,
+) -> bool:
+    """Return True if ``midi_pitch`` is playable on at least one course within ``0..max_fret``."""
+    return any(0 <= (midi_pitch - open_midi) <= max_fret for open_midi in effective_open)
+
+
+def _best_reachable_octave(
     pitch: int,
-    min_valid: int,
-    max_valid: int,
+    effective_open: tuple[int, ...],
+    max_fret: int,
+    prev_pitch: Optional[int] = None,
 ) -> tuple[int, int]:
-    """Fold a single MIDI pitch into ``[min_valid, max_valid]`` by multiples of 12."""
-    shift = 0
-    current = pitch
-    while current < min_valid:
-        current += 12
-        shift += 12
-    while current > max_valid:
-        current -= 12
-        shift -= 12
-    if not (min_valid <= current <= max_valid):
+    """Find the best reachable ``(folded_midi, shift_semitones)`` for ``pitch`` across ``k in -3..3``.
+
+    If ``pitch`` (``k=0``) is already reachable, returns ``(pitch, 0)``.
+    Otherwise evaluates all reachable octave shifts ``k in [-3..3]``, preferring minimal
+    octave distance ``|k|`` and breaking ties by smallest melodic leap from ``prev_pitch``.
+    """
+    if _is_pitch_reachable(pitch, effective_open, max_fret):
+        return pitch, 0
+
+    candidates: list[tuple[int, int, int]] = []  # (abs_k, leap, k)
+    for k in _OCTAVE_CANDIDATE_SHIFTS:
+        if k == 0:
+            continue
+        cand = pitch + 12 * k
+        if 0 <= cand <= 127 and _is_pitch_reachable(cand, effective_open, max_fret):
+            leap = abs(cand - prev_pitch) if prev_pitch is not None else 0
+            candidates.append((abs(k), leap, k))
+
+    if not candidates:
         raise UnplayablePitchError(
-            f"MIDI pitch {pitch} cannot be folded into range [{min_valid}, {max_valid}]."
+            f"MIDI pitch {pitch} has no reachable octave within max_fret={max_fret}."
         )
-    return current, shift
+
+    candidates.sort(key=lambda item: (item[0], item[1], abs(item[2]), -item[2]))
+    best_k = candidates[0][2]
+    shift = 12 * best_k
+    return pitch + shift, shift
 
 
 def _ranges_diverge_sharply(prev_event: ChordEvent, curr_event: ChordEvent) -> bool:
@@ -166,21 +192,15 @@ def fold_score(
     config: Optional[TransposeConfig] = None,
     target_tuning: Optional[TuningSpec] = None,
 ) -> tuple[FoldedEvent, ...]:
-    """Fold all notes in a ``ScoreIR`` into playable mandolin MIDI range.
+    """Fold all notes in a ``ScoreIR`` into physically reachable mandolin frets.
 
-    Supports both ``"phrase_aware"`` (default) and ``"note_level"`` modes as configured
-    in ``TransposeConfig``.
-
-    Args:
-        score: Input canonical guitar score.
-        config: Transposition configuration (defaults to ``TransposeConfig()``).
-        target_tuning: Target mandolin tuning (defaults to ``TuningSpec.mandolin_standard()``).
-
-    Returns:
-        Tuple of ``FoldedEvent`` entries in chronological order (including rests).
+    Supports both ``"phrase_aware"`` and ``"note_level"`` modes with bidirectional
+    reachability-aware octave folding (``+12*k`` / ``-12*k``) so every emitted note
+    fits within ``0..config.max_fret``.
     """
     cfg = config or TransposeConfig()
     tuning = target_tuning or TuningSpec.mandolin_standard()
+    effective_open = tuning.effective_open_midi_pitches
     min_valid, max_valid = _valid_pitch_bounds(cfg, tuning)
 
     timeline = _flatten_score(score)
@@ -189,7 +209,6 @@ def fold_score(
 
     folded_by_flat_index: dict[int, FoldedEvent] = {}
 
-    # Preserve rest events directly.
     for item in timeline:
         if item.event.is_rest:
             folded_by_flat_index[item.flat_index] = FoldedEvent(
@@ -207,14 +226,19 @@ def fold_score(
             )
 
     if cfg.octave_mode == "note_level":
+        prev_pitch: Optional[int] = None
         for item in timeline:
             if item.event.is_rest:
                 continue
             folded_notes: list[FoldedNote] = []
             for note in item.event.notes:
-                folded_pitch, shift = _fold_single_pitch(
-                    note.midi_pitch, min_valid, max_valid
+                folded_pitch, shift = _best_reachable_octave(
+                    note.midi_pitch,
+                    effective_open,
+                    cfg.max_fret,
+                    prev_pitch=prev_pitch,
                 )
+                prev_pitch = folded_pitch
                 folded_notes.append(
                     FoldedNote(
                         original_midi=note.midi_pitch,
@@ -252,6 +276,7 @@ def fold_score(
                 if min_pitch < min_valid
                 else 0
             )
+            prev_pitch = None
 
             for item in phrase_items:
                 folded_notes = []
@@ -262,23 +287,30 @@ def fold_score(
                     note_warning: Optional[str] = None
 
                     if shifted > max_valid:
-                        clamp_semitones = 0
-                        while shifted > max_valid:
-                            shifted -= 12
-                            total_shift -= 12
-                            clamp_semitones += 12
+                        repaired, extra_shift = _best_reachable_octave(
+                            shifted, effective_open, cfg.max_fret, prev_pitch=prev_pitch
+                        )
+                        total_shift += extra_shift
+                        shifted = repaired
                         note_warning = (
-                            f"Clamped high outlier note by -{clamp_semitones} "
+                            f"Clamped high outlier note by {extra_shift} "
                             "semitones after phrase shift"
                         )
                         event_warnings.append(note_warning)
-
-                    if shifted < min_valid:
-                        raise UnplayablePitchError(
-                            f"MIDI pitch {note.midi_pitch} could not be folded cleanly "
-                            f"into [{min_valid}, {max_valid}]."
+                    elif not _is_pitch_reachable(shifted, effective_open, cfg.max_fret):
+                        repaired, extra_shift = _best_reachable_octave(
+                            shifted, effective_open, cfg.max_fret, prev_pitch=prev_pitch
                         )
+                        total_shift += extra_shift
+                        shifted = repaired
+                        sign = "+" if extra_shift > 0 else ""
+                        note_warning = (
+                            f"Folded out-of-range note by {sign}{extra_shift} "
+                            "semitones to fit max_fret"
+                        )
+                        event_warnings.append(note_warning)
 
+                    prev_pitch = shifted
                     folded_notes.append(
                         FoldedNote(
                             original_midi=note.midi_pitch,

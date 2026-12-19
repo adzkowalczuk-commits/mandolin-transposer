@@ -208,7 +208,8 @@ class TransposeConfig(_ImmutableModel):
         if level == "beginner":
             return cls(
                 skill_level="beginner",
-                max_fret=5,
+                octave_mode="note_level",
+                max_fret=6,
                 preferred_max_fret=3,
                 max_chord_stretch=2,
                 max_simultaneous_notes=1,

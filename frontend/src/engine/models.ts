@@ -156,7 +156,7 @@ export const SKILL_PRESETS: readonly SkillPresetInfo[] = [
     id: "beginner",
     label: "Beginner",
     description:
-      "Lower first-position frets (<=5, prefers 0-3), single-note melody lines, open chords, simplified extensions, fewer passing chords, and auto open-key shift.",
+      "First-position frets (<=6, prefers 0-3), note-level octave folding, single-note melody lines, open chords, simplified extensions, fewer passing chords, and auto open-key shift.",
     config: getSkillPreset("beginner"),
   },
   {

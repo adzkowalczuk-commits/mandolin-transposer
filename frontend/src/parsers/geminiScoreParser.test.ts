@@ -6,7 +6,11 @@ import {
   MAX_GEMINI_FILE_BYTES,
   recoverTruncatedGeminiJson,
 } from "../services/geminiVisionClient";
-import { transposePdfWithGemini, transposeScoreLocal } from "../services/transposerService";
+import {
+  transposeBatchWithGemini,
+  transposePdfWithGemini,
+  transposeScoreLocal,
+} from "../services/transposerService";
 import {
   extractGeminiWarnings,
   GeminiScoreParseError,
@@ -327,5 +331,86 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     await expect(
       extractScoreWithGemini({ file, apiKey: "ok", model: "gemini-helium" }),
     ).rejects.toBeInstanceOf(GeminiVisionError);
+  });
+
+  it("sorts multiple screenshots naturally and concatenates measures continuously via transposeBatchWithGemini", async () => {
+    const pageResponses = [
+      {
+        title: "Creep Full Song",
+        tempo_bpm: 92,
+        time_signature_num: 4,
+        time_signature_den: 4,
+        tuning: "standard",
+        capo: 0,
+        notes_source: "tab",
+        warnings: ["Page 1 note"],
+        measures: ["2|G|6:3,3:0,1:3;2||R", "4|B|5:2,4:4,3:4,2:4"],
+      },
+      {
+        title: "Creep Page 2",
+        tempo_bpm: 92,
+        time_signature_num: 4,
+        time_signature_den: 4,
+        tuning: "standard",
+        capo: 0,
+        notes_source: "tab",
+        warnings: [],
+        measures: ["4|C|5:3,4:2,3:0,2:1"],
+      },
+      {
+        title: "Creep Page 10",
+        tempo_bpm: 92,
+        time_signature_num: 4,
+        time_signature_den: 4,
+        tuning: "standard",
+        capo: 0,
+        notes_source: "tab",
+        warnings: [],
+        measures: ["4|Cm|5:3,4:5,3:5,2:4"],
+      },
+    ];
+
+    let callIdx = 0;
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      const payload = pageResponses[callIdx++];
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { finishReason: "STOP", content: { parts: [{ text: JSON.stringify(payload) }] } },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Deliberately pass files out of natural order: page10, page2, page1
+    const files = [
+      new File([new Uint8Array([1, 2, 3])], "page10.png", { type: "image/png" }),
+      new File([new Uint8Array([1, 2, 3])], "page2.png", { type: "image/png" }),
+      new File([new Uint8Array([1, 2, 3])], "page1.png", { type: "image/png" }),
+    ];
+
+    const progressLog: string[] = [];
+    const res = await transposeBatchWithGemini({
+      files,
+      apiKey: "AIzaBatchTest",
+      model: "gemini-helium",
+      config: getSkillPreset("intermediate"),
+      onProgress: (p, total, name) => progressLog.push(`${p}/${total}:${name}`),
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // Natural numeric sort: page1.png -> page2.png -> page10.png
+    expect(progressLog).toEqual(["1/3:page1.png", "2/3:page2.png", "3/3:page10.png"]);
+
+    // Verify page context hint was sent to Gemini
+    const firstReq = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
+    expect(firstReq.contents[0].parts[1].text).toContain("Page 1 of 3");
+
+    // Combined score has 2 + 1 + 1 = 4 continuous measures numbered 1..4
+    expect(res.transposed_score.title).toBe("Creep Full Song");
+    expect(res.transposed_score.measures.map((m) => m.number)).toEqual([1, 2, 3, 4]);
+    expect(res.transposed_score.summary_warnings).toContain("Page 1: Page 1 note");
   });
 });

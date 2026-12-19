@@ -36,9 +36,9 @@ export interface TransposeConfig {
 export const SKILL_PRESET_CONFIGS: Record<ChordVoicingTier, TransposeConfig> = {
   beginner: {
     skill_level: "beginner",
-    octave_mode: "phrase_aware",
+    octave_mode: "note_level",
     phrase_rest_gap_beats: 2.0,
-    max_fret: 5,
+    max_fret: 6,
     preferred_max_fret: 3,
     max_chord_stretch: 2,
     max_simultaneous_notes: 1,

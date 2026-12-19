@@ -16,8 +16,8 @@ import {
 import {
   inspectFileLocal,
   transposeAsciiLocal,
+  transposeBatchWithGemini,
   transposeFileLocal,
-  transposePdfWithGemini,
 } from "../services/transposerService";
 import type {
   InspectResponse,
@@ -67,14 +67,15 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   const [inspectInfo, setInspectInfo] = useState<InspectResponse | null>(null);
   const [selectedTrackIdx, setSelectedTrackIdx] = useState<number>(0);
 
-  // Gemini Vision PDF / Sheet Scan state
-  const [scanFile, setScanFile] = useState<File | null>(null);
+  // Gemini Vision PDF / Sheet Scan state (single PDF or multiple sorted images)
+  const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [isDraggingScan, setIsDraggingScan] = useState<boolean>(false);
   const [geminiApiKey, setGeminiApiKey] = useState<string>(() => getSavedGeminiApiKey());
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
   const [geminiModel, setGeminiModel] = useState<GeminiModelId>(() => getSavedGeminiModel());
   const [scanHint, setScanHint] = useState<string>("");
   const [isScanningGemini, setIsScanningGemini] = useState<boolean>(false);
+  const [scanProgressText, setScanProgressText] = useState<string>("");
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // Optional Remote homr OMR state (inside collapsible <details>)
@@ -149,8 +150,19 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     }
   };
 
+  const normalizeSelectedScanFiles = (fileList: FileList | null): File[] => {
+    if (!fileList || fileList.length === 0) return [];
+    const arr = Array.from(fileList);
+    // Keep single-file selection if a PDF is chosen
+    const pdf = arr.find((f) => f.name.toLowerCase().endsWith(".pdf") || f.type === "application/pdf");
+    if (pdf) return [pdf];
+    return arr.sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+    );
+  };
+
   const handleGeminiScan = async () => {
-    if (!scanFile) return;
+    if (scanFiles.length === 0) return;
     onError(null);
     const savedKey = saveGeminiApiKey(geminiApiKey);
     setGeminiApiKey(savedKey);
@@ -159,16 +171,28 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setIsScanningGemini(true);
+    setScanProgressText(
+      scanFiles.length > 1
+        ? `Reading page 1 of ${scanFiles.length} with ${geminiModel}...`
+        : `Reading sheet music with ${geminiModel}...`,
+    );
     onBusyChange(true);
 
     try {
-      const result = await transposePdfWithGemini({
-        file: scanFile,
+      const result = await transposeBatchWithGemini({
+        files: scanFiles,
         apiKey: savedKey,
         model: geminiModel,
         scanHint: scanHint.trim() || undefined,
         config,
         signal: controller.signal,
+        onProgress: (pageIdx, total, name) => {
+          setScanProgressText(
+            total > 1
+              ? `Reading page ${pageIdx} of ${total} (${name}) with ${geminiModel}...`
+              : `Reading ${name} with ${geminiModel}...`,
+          );
+        },
       });
       onResult(result);
     } catch (err) {
@@ -176,6 +200,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     } finally {
       abortControllerRef.current = null;
       setIsScanningGemini(false);
+      setScanProgressText("");
       onBusyChange(false);
     }
   };
@@ -185,7 +210,8 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   };
 
   const handleRemoteOmrSubmit = async () => {
-    if (!scanFile) return;
+    const primaryFile = scanFiles[0];
+    if (!primaryFile) return;
     onError(null);
     const savedUrl = saveOmrServerUrl(omrServerUrl);
     setOmrServerUrl(savedUrl);
@@ -193,7 +219,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     try {
       const created = await submitRemoteOmrJob({
         serverUrl: savedUrl,
-        file: scanFile,
+        file: primaryFile,
         config,
       });
       setOmrJob(created);
@@ -240,9 +266,9 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   const handleScanDrop = (e: React.DragEvent<HTMLLabelElement>) => {
     e.preventDefault();
     setIsDraggingScan(false);
-    const dropped = e.dataTransfer.files?.[0] ?? null;
-    if (dropped) {
-      setScanFile(dropped);
+    const selected = normalizeSelectedScanFiles(e.dataTransfer.files);
+    if (selected.length > 0) {
+      setScanFiles(selected);
       setOmrJob(null);
       onError(null);
     }
@@ -414,19 +440,22 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             }`}
           >
             <span className="text-sm font-medium text-stone-800">
-              {scanFile
-                ? `Selected: ${scanFile.name} (${(scanFile.size / 1024).toFixed(0)} KB)`
-                : "Drag & drop or click to upload a Guitar TAB / Sheet Music PDF or Image"}
+              {scanFiles.length === 1
+                ? `Selected: ${scanFiles[0].name} (${(scanFiles[0].size / 1024).toFixed(0)} KB)`
+                : scanFiles.length > 1
+                  ? `Selected ${scanFiles.length} pages: ${scanFiles.map((f) => f.name).join(", ")}`
+                  : "Drag & drop or click to upload a PDF or multiple sheet-music screenshots"}
             </span>
             <span className="mt-1 text-xs text-stone-500">
-              Supports .pdf, .png, .jpg, .webp, .tif (up to 18 MB) · Read directly via Gemini Vision in your browser
+              Single .pdf or multiple .png / .jpg / .webp images (naturally sorted &amp; stitched) · Gemini Vision
             </span>
             <input
               type="file"
+              multiple
               accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff"
               className="hidden"
               onChange={(e) => {
-                setScanFile(e.target.files?.[0] ?? null);
+                setScanFiles(normalizeSelectedScanFiles(e.target.files));
                 setOmrJob(null);
               }}
             />
@@ -503,7 +532,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-stone-500">
               {isScanningGemini
-                ? `Reading sheet music with ${geminiModel}...`
+                ? scanProgressText || `Reading sheet music with ${geminiModel}...`
                 : "API key is stored only in your browser's localStorage."}
             </span>
             <div className="flex items-center gap-2">
@@ -518,11 +547,15 @@ export const InputPanel: React.FC<InputPanelProps> = ({
               )}
               <button
                 type="button"
-                disabled={isBusy || !scanFile || !geminiApiKey.trim()}
+                disabled={isBusy || scanFiles.length === 0 || !geminiApiKey.trim()}
                 onClick={handleGeminiScan}
                 className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {isScanningGemini ? "Scanning PDF..." : "Scan & Transpose with Gemini"}
+                {isScanningGemini
+                  ? "Scanning..."
+                  : scanFiles.length > 1
+                    ? `Scan ${scanFiles.length} Pages with Gemini`
+                    : "Scan & Transpose with Gemini"}
               </button>
             </div>
           </div>
@@ -559,7 +592,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
                 )}
                 <button
                   type="button"
-                  disabled={isBusy || !scanFile || !omrServerUrl.trim()}
+                  disabled={isBusy || scanFiles.length === 0 || !omrServerUrl.trim()}
                   onClick={handleRemoteOmrSubmit}
                   className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
                 >

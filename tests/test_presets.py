@@ -96,7 +96,8 @@ class TestSkillPresets:
     def test_factory_preset_values_match_spec(self) -> None:
         beg = TransposeConfig.for_skill_level("beginner")
         assert beg.skill_level == "beginner"
-        assert beg.max_fret == 5
+        assert beg.octave_mode == "note_level"
+        assert beg.max_fret == 6
         assert beg.preferred_max_fret == 3
         assert beg.max_chord_stretch == 2
         assert beg.max_simultaneous_notes == 1
@@ -139,11 +140,11 @@ class TestSkillPresets:
             score, TransposeConfig.for_skill_level("beginner")
         )
 
-        # All frets must be <= 5 and all techniques stripped
+        # All frets must be <= 6 and all techniques stripped
         for measure in transposed.measures:
             for ev in measure.events:
                 for p in ev.placements:
-                    assert p.fret <= 5
+                    assert p.fret <= 6
                     assert p.technique is None
                 if not ev.used_dictionary_voicing:
                     assert len(ev.placements) <= 1
@@ -252,7 +253,7 @@ class TestSkillPresets:
         assert len(ts.measures[0].events) == 4
         for ev in ts.measures[0].events:
             assert len(ev.placements) == 1
-            assert ev.placements[0].fret <= 5
+            assert ev.placements[0].fret <= 6
             assert ev.placements[0].technique is None
 
         # Open string preference: A4 (69) in event 3 resolves to open Course 2 fret 0

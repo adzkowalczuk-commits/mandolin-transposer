@@ -13,6 +13,8 @@ import {
   UnplayablePitchError,
 } from "./models";
 
+const OCTAVE_CANDIDATE_SHIFTS = [-3, -2, -1, 0, 1, 2, 3] as const;
+
 export interface FoldedNote {
   original_midi: number;
   folded_midi: number;
@@ -61,23 +63,51 @@ function validPitchBounds(config: TransposeConfig, targetTuning: TuningSpec): [n
   return [minValid, maxValid];
 }
 
-function foldSinglePitch(pitch: number, minValid: number, maxValid: number): [number, number] {
-  let shift = 0;
-  let current = pitch;
-  while (current < minValid) {
-    current += 12;
-    shift += 12;
+function isPitchReachable(
+  midiPitch: number,
+  effectiveOpen: readonly number[],
+  maxFret: number,
+): boolean {
+  return effectiveOpen.some((openMidi) => {
+    const fret = midiPitch - openMidi;
+    return fret >= 0 && fret <= maxFret;
+  });
+}
+
+function bestReachableOctave(
+  pitch: number,
+  effectiveOpen: readonly number[],
+  maxFret: number,
+  prevPitch: number | null = null,
+): [number, number] {
+  if (isPitchReachable(pitch, effectiveOpen, maxFret)) {
+    return [pitch, 0];
   }
-  while (current > maxValid) {
-    current -= 12;
-    shift -= 12;
+
+  const candidates: { absK: number; leap: number; k: number }[] = [];
+  for (const k of OCTAVE_CANDIDATE_SHIFTS) {
+    if (k === 0) continue;
+    const cand = pitch + 12 * k;
+    if (cand >= 0 && cand <= 127 && isPitchReachable(cand, effectiveOpen, maxFret)) {
+      const leap = prevPitch !== null ? Math.abs(cand - prevPitch) : 0;
+      candidates.push({ absK: Math.abs(k), leap, k });
+    }
   }
-  if (current < minValid || current > maxValid) {
+
+  if (candidates.length === 0) {
     throw new UnplayablePitchError(
-      `MIDI pitch ${pitch} cannot be folded into range [${minValid}, ${maxValid}].`,
+      `MIDI pitch ${pitch} has no reachable octave within max_fret=${maxFret}.`,
     );
   }
-  return [current, shift];
+
+  candidates.sort((a, b) => {
+    if (a.absK !== b.absK) return a.absK - b.absK;
+    if (a.leap !== b.leap) return a.leap - b.leap;
+    return b.k - a.k;
+  });
+
+  const shift = 12 * candidates[0].k;
+  return [pitch + shift, shift];
 }
 
 function rangesDivergeSharply(prevEvent: ChordEvent, currEvent: ChordEvent): boolean {
@@ -141,6 +171,7 @@ export function foldScore(
   config: TransposeConfig = DEFAULT_TRANSPOSE_CONFIG,
   targetTuning: TuningSpec = mandolinStandard(),
 ): FoldedEvent[] {
+  const effectiveOpen = effectiveOpenMidiPitches(targetTuning);
   const [minValid, maxValid] = validPitchBounds(config, targetTuning);
   const timeline = flattenScore(score);
   if (timeline.length === 0) return [];
@@ -167,10 +198,17 @@ export function foldScore(
   }
 
   if (config.octave_mode === "note_level") {
+    let prevPitch: number | null = null;
     for (const item of timeline) {
       if (item.event.is_rest) continue;
       const foldedNotes: FoldedNote[] = item.event.notes.map((note) => {
-        const [foldedPitch, shift] = foldSinglePitch(note.midi_pitch, minValid, maxValid);
+        const [foldedPitch, shift] = bestReachableOctave(
+          note.midi_pitch,
+          effectiveOpen,
+          config.max_fret,
+          prevPitch,
+        );
+        prevPitch = foldedPitch;
         return {
           original_midi: note.midi_pitch,
           folded_midi: foldedPitch,
@@ -208,6 +246,7 @@ export function foldScore(
       }
       const uniformShift =
         minPitch < minValid ? Math.ceil((minValid - minPitch) / 12) * 12 : 0;
+      let prevPitch: number | null = null;
 
       for (const item of phraseItems) {
         const foldedNotes: FoldedNote[] = [];
@@ -219,22 +258,31 @@ export function foldScore(
           let noteWarning: string | null = null;
 
           if (shifted > maxValid) {
-            let clampSemitones = 0;
-            while (shifted > maxValid) {
-              shifted -= 12;
-              totalShift -= 12;
-              clampSemitones += 12;
-            }
-            noteWarning = `Clamped high outlier note by -${clampSemitones} semitones after phrase shift`;
+            const [repaired, extraShift] = bestReachableOctave(
+              shifted,
+              effectiveOpen,
+              config.max_fret,
+              prevPitch,
+            );
+            totalShift += extraShift;
+            shifted = repaired;
+            noteWarning = `Clamped high outlier note by ${extraShift} semitones after phrase shift`;
+            eventWarnings.push(noteWarning);
+          } else if (!isPitchReachable(shifted, effectiveOpen, config.max_fret)) {
+            const [repaired, extraShift] = bestReachableOctave(
+              shifted,
+              effectiveOpen,
+              config.max_fret,
+              prevPitch,
+            );
+            totalShift += extraShift;
+            shifted = repaired;
+            const sign = extraShift > 0 ? "+" : "";
+            noteWarning = `Folded out-of-range note by ${sign}${extraShift} semitones to fit max_fret`;
             eventWarnings.push(noteWarning);
           }
 
-          if (shifted < minValid) {
-            throw new UnplayablePitchError(
-              `MIDI pitch ${note.midi_pitch} could not be folded cleanly into [${minValid}, ${maxValid}].`,
-            );
-          }
-
+          prevPitch = shifted;
           foldedNotes.push({
             original_midi: note.midi_pitch,
             folded_midi: shifted,
