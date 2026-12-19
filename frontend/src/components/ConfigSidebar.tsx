@@ -57,13 +57,12 @@ export const ConfigSidebar: React.FC<ConfigSidebarProps> = ({
   const handlePresetClick = (tier: ChordVoicingTier) => {
     const serverPreset = presets.find((p) => p.id === tier)?.config;
     const base = serverPreset ?? SKILL_PRESET_CONFIGS[tier];
-    // Preserve user's independent Key Shift settings when switching skill presets
+    // Apply the preset's defaults (including auto_open_key: true for beginner, false for intermediate/expert)
     const nextConfig: TransposeConfig = {
       ...base,
       skill_level: tier,
-      auto_open_key: config.auto_open_key,
       max_key_shift_semitones: config.max_key_shift_semitones,
-      semitone_shift: config.semitone_shift,
+      semitone_shift: 0,
     };
     onSelectPreset(nextConfig);
   };
@@ -138,7 +137,7 @@ export const ConfigSidebar: React.FC<ConfigSidebarProps> = ({
             </div>
             <input
               type="range"
-              min={7}
+              min={5}
               max={20}
               value={config.max_fret}
               onChange={(e) => updateField("max_fret", Number(e.target.value))}

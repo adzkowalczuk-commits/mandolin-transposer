@@ -96,7 +96,8 @@ class TestScoreAndOutputModels:
         assert cfg.preferred_max_fret == 7
 
         with pytest.raises(ValidationError):
-            TransposeConfig(max_fret=6)
+            TransposeConfig(max_fret=4)
+        assert TransposeConfig(max_fret=5, preferred_max_fret=3).max_fret == 5
         with pytest.raises(ValidationError):
             TransposeConfig(max_fret=21)
         with pytest.raises(ValidationError):

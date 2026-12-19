@@ -207,9 +207,15 @@ class TestTransposerAPI:
         presets = resp.json()["presets"]
         assert [p["id"] for p in presets] == ["beginner", "intermediate", "expert"]
         beg = presets[0]["config"]
-        assert beg["max_fret"] == 7
+        assert beg["max_fret"] == 5
+        assert beg["preferred_max_fret"] == 3
+        assert beg["max_chord_stretch"] == 2
+        assert beg["max_simultaneous_notes"] == 1
+        assert beg["auto_open_key"] is True
         assert beg["simplify_chord_extensions"] is True
         assert beg["reduce_passing_chords"] is True
+        assert presets[1]["config"]["auto_open_key"] is False
+        assert presets[2]["config"]["auto_open_key"] is False
 
     def test_transpose_ascii_honors_beginner_preset_and_auto_open_key(self) -> None:
         resp = client.post(

@@ -111,8 +111,8 @@ def get_skill_presets() -> PresetsResponse:
                 id="beginner",
                 label="Beginner",
                 description=(
-                    "First-position frets (<=7), easy 3-fret stretch, open chords, "
-                    "simplified extensions, fewer passing chords, and clean melody/double-stops."
+                    "Lower first-position frets (<=5, prefers 0-3), single-note melody lines, "
+                    "open chords, simplified extensions, fewer passing chords, and auto open-key shift."
                 ),
                 config=TransposeConfig.for_skill_level("beginner"),
             ),

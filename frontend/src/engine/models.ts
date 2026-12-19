@@ -156,7 +156,7 @@ export const SKILL_PRESETS: readonly SkillPresetInfo[] = [
     id: "beginner",
     label: "Beginner",
     description:
-      "First-position frets (<=7), easy 3-fret stretch, open chords, simplified extensions, fewer passing chords, and clean melody/double-stops.",
+      "Lower first-position frets (<=5, prefers 0-3), single-note melody lines, open chords, simplified extensions, fewer passing chords, and auto open-key shift.",
     config: getSkillPreset("beginner"),
   },
   {
@@ -176,8 +176,8 @@ export const SKILL_PRESETS: readonly SkillPresetInfo[] = [
 ];
 
 export function validateConfig(config: TransposeConfig): TransposeConfig {
-  if (config.max_fret < 7 || config.max_fret > MANDOLIN_MAX_PHYSICAL_FRET) {
-    throw new TranspositionError(`max_fret must be in 7..${MANDOLIN_MAX_PHYSICAL_FRET}.`);
+  if (config.max_fret < 5 || config.max_fret > MANDOLIN_MAX_PHYSICAL_FRET) {
+    throw new TranspositionError(`max_fret must be in 5..${MANDOLIN_MAX_PHYSICAL_FRET}.`);
   }
   if (config.preferred_max_fret < 1 || config.preferred_max_fret > config.max_fret) {
     throw new TranspositionError(

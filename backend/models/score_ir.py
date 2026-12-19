@@ -175,7 +175,7 @@ class TransposeConfig(_ImmutableModel):
     skill_level: SkillLevel = "intermediate"
     octave_mode: OctaveMode = "phrase_aware"
     phrase_rest_gap_beats: float = Field(default=2.0, gt=0.0)
-    max_fret: int = Field(default=15, ge=7, le=MANDOLIN_MAX_PHYSICAL_FRET)
+    max_fret: int = Field(default=15, ge=5, le=MANDOLIN_MAX_PHYSICAL_FRET)
     preferred_max_fret: int = Field(default=7, ge=1, le=MANDOLIN_MAX_PHYSICAL_FRET)
     max_chord_stretch: int = Field(default=5, ge=2, le=7)
     max_simultaneous_notes: int = Field(default=4, ge=1, le=MANDOLIN_COURSE_COUNT)
@@ -208,16 +208,17 @@ class TransposeConfig(_ImmutableModel):
         if level == "beginner":
             return cls(
                 skill_level="beginner",
-                max_fret=7,
-                preferred_max_fret=5,
-                max_chord_stretch=3,
-                max_simultaneous_notes=2,
+                max_fret=5,
+                preferred_max_fret=3,
+                max_chord_stretch=2,
+                max_simultaneous_notes=1,
                 chord_voicing_tier="beginner",
                 use_chord_dictionary=True,
                 strip_techniques=True,
                 simplify_fast_ornaments=True,
                 simplify_chord_extensions=True,
                 reduce_passing_chords=True,
+                auto_open_key=True,
                 open_course_bonus=-3.0,
                 hand_shift_weight=2.5,
                 chord_stretch_weight=1.2,

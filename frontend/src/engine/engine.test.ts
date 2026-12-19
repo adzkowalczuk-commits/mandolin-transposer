@@ -283,7 +283,10 @@ describe("pipeline.ts presets & overrides", () => {
     expect(beg.measures[0].events.map((e) => e.chord_symbol)).toEqual(["G", null, "C"]);
     for (const ev of beg.measures[0].events) {
       for (const p of ev.placements) {
-        expect(p.fret).toBeLessThanOrEqual(7);
+        expect(p.fret).toBeLessThanOrEqual(5);
+      }
+      if (!ev.used_dictionary_voicing) {
+        expect(ev.placements.length).toBeLessThanOrEqual(1);
       }
     }
 
@@ -304,5 +307,80 @@ describe("pipeline.ts presets & overrides", () => {
       { course: 3, fret: 7 },
       { course: 2, fret: 0 },
     ]);
+  });
+
+  it("beginner reduces double-stop riff to single melody, prefers open strings, strips techniques, and auto-shifts key", () => {
+    const begPreset = getSkillPreset("beginner");
+    expect(begPreset.max_simultaneous_notes).toBe(1);
+    expect(begPreset.max_fret).toBe(5);
+    expect(begPreset.preferred_max_fret).toBe(3);
+    expect(begPreset.max_chord_stretch).toBe(2);
+    expect(begPreset.auto_open_key).toBe(true);
+    expect(getSkillPreset("intermediate").auto_open_key).toBe(false);
+    expect(getSkillPreset("expert").auto_open_key).toBe(false);
+
+    const score: ScoreIR = {
+      title: "Eb Double-Stop Riff",
+      artist: null,
+      source_tuning: guitarStandard(),
+      measures: [
+        {
+          number: 1,
+          time_signature: [4, 4],
+          tempo_bpm: 120,
+          events: [
+            {
+              offset_beats: 0, duration_beats: 1, is_rest: false, chord_symbol: null,
+              notes: [
+                { midi_pitch: 63, duration_beats: 1, source_string: null, source_fret: null, technique: "slide" },
+                { midi_pitch: 67, duration_beats: 1, source_string: null, source_fret: null, technique: null },
+              ],
+            },
+            {
+              offset_beats: 1, duration_beats: 1, is_rest: false, chord_symbol: null,
+              notes: [
+                { midi_pitch: 65, duration_beats: 1, source_string: null, source_fret: null, technique: null },
+                { midi_pitch: 68, duration_beats: 1, source_string: null, source_fret: null, technique: null },
+              ],
+            },
+            {
+              offset_beats: 2, duration_beats: 0.125, is_rest: false, chord_symbol: null,
+              notes: [
+                { midi_pitch: 67, duration_beats: 0.125, source_string: null, source_fret: null, technique: "hammer_on" },
+              ],
+            },
+            {
+              offset_beats: 2.125, duration_beats: 0.875, is_rest: false, chord_symbol: null,
+              notes: [
+                { midi_pitch: 67, duration_beats: 0.875, source_string: null, source_fret: null, technique: null },
+                { midi_pitch: 70, duration_beats: 0.875, source_string: null, source_fret: null, technique: null },
+              ],
+            },
+            {
+              offset_beats: 3, duration_beats: 1, is_rest: false, chord_symbol: null,
+              notes: [
+                { midi_pitch: 70, duration_beats: 1, source_string: null, source_fret: null, technique: null },
+                { midi_pitch: 75, duration_beats: 1, source_string: null, source_fret: null, technique: null },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const ts = transposeScore(score, begPreset);
+    expect(ts.applied_semitone_shift).toBe(-1);
+    expect(ts.detected_key_before).toBe("Eb major");
+    expect(ts.effective_key_after).toBe("D major");
+    expect(ts.measures[0].events).toHaveLength(4);
+
+    for (const ev of ts.measures[0].events) {
+      expect(ev.placements).toHaveLength(1);
+      expect(ev.placements[0].fret).toBeLessThanOrEqual(5);
+      expect(ev.placements[0].technique).toBeNull();
+    }
+
+    // Event 3 top note Bb4(70) - 1 = A4(69) -> open Course 2 fret 0
+    expect([ts.measures[0].events[2].placements[0].course, ts.measures[0].events[2].placements[0].fret]).toEqual([2, 0]);
   });
 });
