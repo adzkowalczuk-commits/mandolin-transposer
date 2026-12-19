@@ -19,11 +19,12 @@ class TestTransposerAPI:
     """End-to-end HTTP tests covering health, chords, inspect, and all transpose routes."""
 
     def test_health_endpoint(self) -> None:
-        resp = client.get("/health")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["status"] == "ok"
-        assert body["version"] == "0.1.0"
+        for path in ("/health", "/api/health"):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["status"] == "ok"
+            assert body["version"] == "0.1.0"
 
     def test_get_chords_returns_verified_dictionary(self) -> None:
         resp = client.get("/api/chords")
@@ -117,3 +118,86 @@ class TestTransposerAPI:
             data={"config_json": "{not valid json"},
         )
         assert resp_cfg.status_code == 422
+
+    def test_transpose_override_endpoint_updates_placement_and_exports(self) -> None:
+        score = build_folk_progression_score()
+        base_resp = client.post(
+            "/api/transpose/score",
+            json={"score": score.model_dump(mode="json")},
+        )
+        assert base_resp.status_code == 200
+        transposed_json = base_resp.json()["transposed_score"]
+
+        # Override measure 0, event 0 (G chord) to bluegrass G_chop [7, 5, 2, 3]
+        override_resp = client.post(
+            "/api/transpose/override",
+            json={
+                "transposed_score": transposed_json,
+                "overrides": [
+                    {
+                        "measure_index": 0,
+                        "event_index": 0,
+                        "placements": [
+                            {"course": 4, "fret": 7},
+                            {"course": 3, "fret": 5},
+                            {"course": 2, "fret": 2},
+                            {"course": 1, "fret": 3},
+                        ],
+                    }
+                ],
+            },
+        )
+        assert override_resp.status_code == 200
+        body = override_resp.json()
+        new_placements = body["transposed_score"]["measures"][0]["events"][0]["placements"]
+        assert [(p["course"], p["fret"], p["midi_pitch"]) for p in new_placements] == [
+            (4, 7, 62),
+            (3, 5, 67),
+            (2, 2, 71),
+            (1, 3, 79),
+        ]
+        assert "G|-7-" in body["ascii_tab"]
+        assert "<fret>7</fret>" in body["musicxml"]
+
+    def test_transpose_override_rejects_duplicate_courses_and_bad_indices(self) -> None:
+        score = build_folk_progression_score()
+        transposed_json = client.post(
+            "/api/transpose/score",
+            json={"score": score.model_dump(mode="json")},
+        ).json()["transposed_score"]
+
+        # Duplicate course
+        dup_resp = client.post(
+            "/api/transpose/override",
+            json={
+                "transposed_score": transposed_json,
+                "overrides": [
+                    {
+                        "measure_index": 0,
+                        "event_index": 0,
+                        "placements": [
+                            {"course": 1, "fret": 3},
+                            {"course": 1, "fret": 5},
+                        ],
+                    }
+                ],
+            },
+        )
+        assert dup_resp.status_code == 422
+
+        # Out-of-bounds measure_index
+        oob_resp = client.post(
+            "/api/transpose/override",
+            json={
+                "transposed_score": transposed_json,
+                "overrides": [
+                    {
+                        "measure_index": 99,
+                        "event_index": 0,
+                        "placements": [{"course": 1, "fret": 3}],
+                    }
+                ],
+            },
+        )
+        assert oob_resp.status_code == 422
+

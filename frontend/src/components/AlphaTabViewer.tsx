@@ -1,0 +1,164 @@
+import React, { useEffect, useRef, useState } from "react";
+import * as alphaTab from "@coderline/alphatab";
+
+interface AlphaTabViewerProps {
+  musicxml: string | null;
+}
+
+export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
+
+  const [isReady, setIsReady] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLooping, setIsLooping] = useState(false);
+  const [metronomeOn, setMetronomeOn] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const settings = new alphaTab.Settings();
+    settings.core.fontDirectory = "/font/";
+    settings.player.enablePlayer = true;
+    settings.player.soundFont = "/soundfont/sonivox.sf2";
+    settings.player.enableCursor = true;
+    settings.display.layoutMode = alphaTab.LayoutMode.Page;
+
+    const api = new alphaTab.AlphaTabApi(el, settings);
+    apiRef.current = api;
+
+    api.playerReady.on(() => setIsReady(true));
+    api.playerStateChanged.on((args) => {
+      setIsPlaying(args.state === alphaTab.synth.PlayerState.Playing);
+    });
+
+    return () => {
+      api.destroy();
+      apiRef.current = null;
+      setIsReady(false);
+      setIsPlaying(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api || !musicxml) return;
+    const bytes = new TextEncoder().encode(musicxml);
+    api.load(bytes);
+  }, [musicxml]);
+
+  const togglePlay = () => {
+    apiRef.current?.playPause();
+  };
+
+  const handleStop = () => {
+    apiRef.current?.stop();
+  };
+
+  const toggleLoop = () => {
+    const next = !isLooping;
+    setIsLooping(next);
+    if (apiRef.current) {
+      apiRef.current.isLooping = next;
+    }
+  };
+
+  const toggleMetronome = () => {
+    const next = !metronomeOn;
+    setMetronomeOn(next);
+    if (apiRef.current) {
+      apiRef.current.metronomeVolume = next ? 1 : 0;
+    }
+  };
+
+  const handleSpeedChange = (speed: number) => {
+    setPlaybackSpeed(speed);
+    if (apiRef.current) {
+      apiRef.current.playbackSpeed = speed;
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
+      <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3">
+        <div>
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-stone-800">
+            Interactive Mandolin Notation &amp; TAB
+          </h2>
+          <p className="text-xs text-stone-500">
+            Dual-staff treble + 4-course G-D-A-E tablature rendered via alphaTab
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!musicxml || !isReady}
+            onClick={togglePlay}
+            className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-40"
+          >
+            {isPlaying ? "Pause" : "Play"}
+          </button>
+          <button
+            type="button"
+            disabled={!musicxml || !isReady}
+            onClick={handleStop}
+            className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-40"
+          >
+            Stop
+          </button>
+          <button
+            type="button"
+            disabled={!musicxml || !isReady}
+            onClick={toggleLoop}
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+              isLooping
+                ? "border-amber-700 bg-amber-50 text-amber-900"
+                : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100"
+            }`}
+          >
+            Loop
+          </button>
+          <button
+            type="button"
+            disabled={!musicxml || !isReady}
+            onClick={toggleMetronome}
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+              metronomeOn
+                ? "border-amber-700 bg-amber-50 text-amber-900"
+                : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100"
+            }`}
+          >
+            Click
+          </button>
+          <label className="flex items-center gap-1.5 text-xs text-stone-600">
+            <span>Speed:</span>
+            <select
+              value={playbackSpeed}
+              onChange={(e) => handleSpeedChange(Number(e.target.value))}
+              className="rounded border border-stone-300 bg-white px-2 py-1 text-xs text-stone-800"
+            >
+              <option value={0.5}>50%</option>
+              <option value={0.75}>75%</option>
+              <option value={1.0}>100%</option>
+              <option value={1.25}>125%</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      {!musicxml && (
+        <div className="flex h-48 items-center justify-center rounded-lg border border-dashed border-stone-200 bg-stone-50 text-sm text-stone-500">
+          Transpose a guitar TAB, file, or sheet-music scan to render playable mandolin notation.
+        </div>
+      )}
+
+      <div
+        ref={containerRef}
+        className={`overflow-x-auto ${musicxml ? "min-h-[220px]" : "hidden"}`}
+      />
+    </section>
+  );
+};

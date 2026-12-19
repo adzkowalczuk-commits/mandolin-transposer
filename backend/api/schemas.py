@@ -95,3 +95,43 @@ class ChordDictionaryResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     chords: list[ChordDictionaryEntry]
+
+
+class PlacementOverride(BaseModel):
+    """Single manual (course, fret) override for a note inside an event."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course: int = Field(ge=1, le=4)
+    fret: int = Field(ge=0, le=20)
+    technique: Optional[str] = None
+
+
+class EventOverride(BaseModel):
+    """Manual fingering override targeting a specific measure and event index."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    measure_index: int = Field(ge=0)
+    event_index: int = Field(ge=0)
+    placements: list[PlacementOverride] = Field(min_length=1, max_length=4)
+
+
+class TransposeOverrideRequest(BaseModel):
+    """Request body for ``POST /api/transpose/override``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transposed_score: TransposedScore
+    overrides: list[EventOverride] = Field(min_length=1)
+
+
+class TransposeOverrideResponse(BaseModel):
+    """Response payload for ``POST /api/transpose/override``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transposed_score: TransposedScore
+    ascii_tab: str
+    musicxml: str
+

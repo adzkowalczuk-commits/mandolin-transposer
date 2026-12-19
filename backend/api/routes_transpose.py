@@ -12,9 +12,12 @@ from pydantic import ValidationError
 from backend.api.schemas import (
     ChordDictionaryEntry,
     ChordDictionaryResponse,
+    HealthResponse,
     InspectResponse,
     TrackOrPartInfo,
     TransposeAsciiRequest,
+    TransposeOverrideRequest,
+    TransposeOverrideResponse,
     TransposeResponse,
     TransposeScoreRequest,
 )
@@ -24,8 +27,12 @@ from backend.exporters.ascii_mando import export_ascii_mandolin
 from backend.exporters.musicxml_mando import export_musicxml_mandolin
 from backend.models.score_ir import (
     MANDOLIN_OPEN_MIDI,
+    MandolinPlacement,
     ScoreIR,
     TransposeConfig,
+    TransposedEvent,
+    TransposedMeasure,
+    TransposedScore,
     TranspositionError,
     TuningSpec,
 )
@@ -84,6 +91,12 @@ def _run_full_transposition(
         ascii_tab=ascii_tab,
         musicxml=musicxml,
     )
+
+
+@router.get("/health", response_model=HealthResponse, tags=["system"])
+def api_health_check() -> HealthResponse:
+    """Health check endpoint under the ``/api`` prefix for Vite proxy compatibility."""
+    return HealthResponse(status="ok", version="0.1.0")
 
 
 @router.get("/chords", response_model=ChordDictionaryResponse)
@@ -280,3 +293,95 @@ async def transpose_file_endpoint(
         ) from exc
 
     return _run_full_transposition(score, config)
+
+
+@router.post("/transpose/override", response_model=TransposeOverrideResponse)
+def transpose_override_endpoint(
+    payload: TransposeOverrideRequest,
+) -> TransposeOverrideResponse:
+    """Apply manual ``(course, fret)`` fingering overrides to an existing ``TransposedScore``.
+
+    Recomputes exact MIDI pitches from the target mandolin tuning, validates course
+    uniqueness and physical fret bounds, and re-exports aligned ASCII TAB and MusicXML.
+    """
+    score = payload.transposed_score
+    tuning = score.target_tuning
+
+    # Index overrides by (measure_index, event_index)
+    overrides_map: dict[tuple[int, int], list[MandolinPlacement]] = {}
+    for ov in payload.overrides:
+        if not (0 <= ov.measure_index < len(score.measures)):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"measure_index {ov.measure_index} out of bounds "
+                    f"(score has {len(score.measures)} measures)."
+                ),
+            )
+        measure = score.measures[ov.measure_index]
+        if not (0 <= ov.event_index < len(measure.events)):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"event_index {ov.event_index} out of bounds for measure "
+                    f"{measure.number} (has {len(measure.events)} events)."
+                ),
+            )
+
+        seen_courses: set[int] = set()
+        new_placements: list[MandolinPlacement] = []
+        for p in ov.placements:
+            if p.course in seen_courses:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Duplicate mandolin course {p.course} in override.",
+                )
+            seen_courses.add(p.course)
+            try:
+                midi_pitch = tuning.fret_to_midi(p.course, p.fret)
+            except TranspositionError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(exc),
+                ) from exc
+            new_placements.append(
+                MandolinPlacement(
+                    course=p.course,
+                    fret=p.fret,
+                    midi_pitch=midi_pitch,
+                    octave_shift_applied=0,
+                    technique=p.technique,
+                )
+            )
+        new_placements.sort(key=lambda item: -item.course)
+        overrides_map[(ov.measure_index, ov.event_index)] = new_placements
+
+    updated_measures: list[TransposedMeasure] = []
+    for m_idx, measure in enumerate(score.measures):
+        updated_events: list[TransposedEvent] = []
+        for e_idx, ev in enumerate(measure.events):
+            if (m_idx, e_idx) in overrides_map:
+                updated_events.append(
+                    ev.model_copy(
+                        update={
+                            "placements": tuple(overrides_map[(m_idx, e_idx)]),
+                            "used_dictionary_voicing": False,
+                        }
+                    )
+                )
+            else:
+                updated_events.append(ev)
+        updated_measures.append(
+            measure.model_copy(update={"events": tuple(updated_events)})
+        )
+
+    updated_score = score.model_copy(update={"measures": tuple(updated_measures)})
+    ascii_tab = export_ascii_mandolin(updated_score)
+    musicxml = export_musicxml_mandolin(updated_score)
+
+    return TransposeOverrideResponse(
+        transposed_score=updated_score,
+        ascii_tab=ascii_tab,
+        musicxml=musicxml,
+    )
+

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.api.routes_omr import router as omr_router
 from backend.api.routes_transpose import router as transpose_router
 from backend.api.schemas import HealthResponse
 from backend.engine.chord_reducer import load_chord_dictionary
@@ -53,6 +54,7 @@ def create_app() -> FastAPI:
         return HealthResponse(status="ok", version=application.version)
 
     application.include_router(transpose_router)
+    application.include_router(omr_router)
     return application
 
 
