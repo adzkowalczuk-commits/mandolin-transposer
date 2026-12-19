@@ -1,4 +1,5 @@
 import { guitarStandard, resolveTuningPreset, TranspositionError } from "../engine/models";
+import { isAsciiTabLine, parseAsciiGuitarTab, TabParseError } from "./asciiTab";
 import type {
   ChordEvent,
   Measure,
@@ -658,4 +659,247 @@ export function parseChordSheet(
   options: ParseChordSheetOptions = {},
 ): ScoreIR {
   return parseChordSheetWithWarnings(text, options).score;
+}
+
+export interface ParsedHybridTextResult {
+  score: ScoreIR;
+  warnings: string[];
+  format: "ascii_tab" | "chord_sheet" | "hybrid";
+}
+
+interface TextDocumentSegment {
+  kind: "tab" | "text";
+  lines: string[];
+}
+
+/**
+ * Parse pasted text or .txt/.tab files that may contain:
+ * - Pure 6-string ASCII guitar TAB
+ * - Pure Chords-over-Lyrics / ChordPro / barred chord charts
+ * - Hybrid sheets mixing ASCII TAB blocks (e.g. INTRO / CODA Riff) with Chords-over-Lyrics sections
+ *
+ * Preserves exact top-to-bottom section order and continuous 1..N measure numbering.
+ */
+export function parseHybridTextWithWarnings(
+  text: string,
+  options: ParseChordSheetOptions = {},
+): ParsedHybridTextResult {
+  if (!text || !text.trim()) {
+    throw new TranspositionError("Input text is empty.");
+  }
+
+  const lines = text.split(/\r?\n/);
+
+  // 1. Locate all 6-line ASCII guitar TAB blocks (including optional chord header line directly above)
+  const tabSpans: { start: number; end: number }[] = [];
+  let idx = 0;
+  while (idx < lines.length) {
+    if (isAsciiTabLine(lines[idx])) {
+      let scan = idx;
+      while (scan < lines.length && scan - idx < 6 && isAsciiTabLine(lines[scan])) {
+        scan += 1;
+      }
+      if (scan - idx === 6) {
+        let blockStart = idx;
+        if (
+          idx > 0 &&
+          !isAsciiTabLine(lines[idx - 1]) &&
+          (tabSpans.length === 0 || idx - 1 > tabSpans[tabSpans.length - 1].end) &&
+          extractChordsFromLine(lines[idx - 1]) !== null
+        ) {
+          blockStart = idx - 1;
+        }
+        tabSpans.push({ start: blockStart, end: scan - 1 });
+        idx = scan;
+        continue;
+      }
+    }
+    idx += 1;
+  }
+
+  // No 6-line TAB blocks -> pure chord sheet
+  if (tabSpans.length === 0) {
+    try {
+      const parsed = parseChordSheetWithWarnings(text, options);
+      return { ...parsed, format: "chord_sheet" };
+    } catch (err) {
+      if (err instanceof ChordSheetParseError) {
+        throw new TranspositionError(
+          "Could not find valid 6-string ASCII guitar TAB blocks or recognizable chord lines (Chords-over-Lyrics, barred charts, or ChordPro [Chord] brackets).",
+        );
+      }
+      throw err;
+    }
+  }
+
+  // 2. Partition document into alternating text / tab segments in strict top-to-bottom order
+  const segments: TextDocumentSegment[] = [];
+  let cursor = 0;
+  for (const span of tabSpans) {
+    if (span.start > cursor) {
+      segments.push({ kind: "text", lines: lines.slice(cursor, span.start) });
+    }
+    segments.push({ kind: "tab", lines: lines.slice(span.start, span.end + 1) });
+    cursor = span.end + 1;
+  }
+  if (cursor < lines.length) {
+    segments.push({ kind: "text", lines: lines.slice(cursor) });
+  }
+
+  // Check if any non-TAB segment actually contains recognizable chord lines
+  const hasChordSections = segments.some(
+    (seg) =>
+      seg.kind === "text" && seg.lines.some((line) => parsePositionedChordLine(line) !== null),
+  );
+
+  // Pure ASCII TAB (no separate chord-sheet sections)
+  if (!hasChordSections) {
+    const score = parseAsciiGuitarTab(text, {
+      title: options.title,
+      artist: options.artist,
+      tuning: options.tuning,
+      capo: options.capo,
+    });
+    return { score, warnings: [], format: "ascii_tab" };
+  }
+
+  // 3. Hybrid document: extract document-level metadata once, then parse every segment in order
+  let detectedTitle = options.title || "Untitled Guitar Sheet";
+  let hasExplicitTitle = Boolean(options.title);
+  let detectedArtist: string | null = options.artist ?? null;
+  let detectedTempo = DEFAULT_BALLAD_TEMPO_BPM;
+  const uiCapo = options.capo ?? 0;
+  let effectiveCapo = uiCapo;
+  const warnings: string[] = [];
+
+  for (const line of lines) {
+    if (isAsciiTabLine(line)) continue;
+    const mTitle = TITLE_RE.exec(line);
+    if (mTitle && !options.title) {
+      detectedTitle = mTitle[1].trim();
+      hasExplicitTitle = true;
+    }
+    const mArtist = ARTIST_RE.exec(line);
+    if (mArtist && detectedArtist === null) detectedArtist = mArtist[1].trim();
+    const mTempo = TEMPO_RE.exec(line);
+    if (mTempo) {
+      const bpm = Number(mTempo[1]);
+      if (bpm >= 30 && bpm <= 300) detectedTempo = bpm;
+    }
+    if (uiCapo === 0) {
+      const mCapo = CAPO_RE.exec(line);
+      if (mCapo) {
+        const parsedCapo = Number(mCapo[1]);
+        if (parsedCapo >= 1 && parsedCapo <= 12 && effectiveCapo === 0) {
+          effectiveCapo = parsedCapo;
+          warnings.push(
+            `Detected Capo ${parsedCapo} in sheet header; applied +${parsedCapo} semitones automatically.`,
+          );
+        }
+      }
+    }
+  }
+
+  if (!hasExplicitTitle) {
+    const headerLines: string[] = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (headerLines.length > 0) break;
+        continue;
+      }
+      if (
+        isAsciiTabLine(line) ||
+        isIgnorableHeaderOrLegend(trimmed) ||
+        STANDALONE_SECTION_HEADER_RE.test(trimmed) ||
+        INLINE_SECTION_PREFIX_RE.test(trimmed) ||
+        parsePositionedChordLine(line) !== null
+      ) {
+        break;
+      }
+      headerLines.push(trimmed);
+      if (headerLines.length >= 2) break;
+    }
+    if (headerLines.length > 0) {
+      const candidate = cleanHeaderTitle(headerLines.join(" — "));
+      if (candidate.length > 0) detectedTitle = candidate;
+    }
+  }
+
+  let sourceTuning: TuningSpec | null =
+    options.tuning ??
+    (options.tuningPreset ? resolveTuningPreset(options.tuningPreset, effectiveCapo) : null);
+
+  const combinedMeasures: Measure[] = [];
+  let measureNum = 1;
+
+  for (const seg of segments) {
+    const segText = seg.lines.join("\n");
+    if (seg.kind === "tab") {
+      try {
+        const tabScore = parseAsciiGuitarTab(segText, {
+          title: detectedTitle,
+          artist: detectedArtist,
+          tuning: sourceTuning,
+          capo: effectiveCapo,
+        });
+        if (!sourceTuning) {
+          sourceTuning = tabScore.source_tuning;
+        }
+        for (const m of tabScore.measures) {
+          combinedMeasures.push({
+            ...m,
+            number: measureNum++,
+            tempo_bpm: measureNum === 2 ? detectedTempo : null,
+          });
+        }
+      } catch (err) {
+        if (!(err instanceof TabParseError)) throw err;
+      }
+    } else {
+      const hasChords = seg.lines.some((line) => parsePositionedChordLine(line) !== null);
+      if (!hasChords) continue;
+      try {
+        const chordRes = parseChordSheetWithWarnings(segText, {
+          title: detectedTitle,
+          artist: detectedArtist,
+          tuning: sourceTuning,
+          tuningPreset: options.tuningPreset ?? null,
+          capo: effectiveCapo,
+        });
+        if (!sourceTuning) {
+          sourceTuning = chordRes.score.source_tuning;
+        }
+        for (const m of chordRes.score.measures) {
+          combinedMeasures.push({
+            ...m,
+            number: measureNum++,
+            tempo_bpm: measureNum === 2 ? detectedTempo : null,
+          });
+        }
+        for (const w of chordRes.warnings) {
+          if (!warnings.includes(w)) warnings.push(w);
+        }
+      } catch (err) {
+        if (!(err instanceof ChordSheetParseError)) throw err;
+      }
+    }
+  }
+
+  if (combinedMeasures.length === 0) {
+    throw new TranspositionError(
+      "Could not extract any playable measures from the hybrid TAB/chord sheet.",
+    );
+  }
+
+  return {
+    score: {
+      title: detectedTitle,
+      artist: detectedArtist,
+      source_tuning: sourceTuning ?? guitarStandard(effectiveCapo),
+      measures: combinedMeasures,
+    },
+    warnings,
+    format: "hybrid",
+  };
 }

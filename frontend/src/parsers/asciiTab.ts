@@ -16,6 +16,10 @@ import type {
 } from "../types/transposer";
 
 const TAB_LINE_RE = /^\s*([A-Ga-g][#b]?[0-9]?)?\s*\|([0-9A-Za-z\-/\\|~^*().\s]+)\|?\s*$/;
+
+export function isAsciiTabLine(line: string): boolean {
+  return TAB_LINE_RE.test(line);
+}
 const CHORD_TOKEN_RE =
   /\b([A-G][#b]?(?:maj7|min7|maj|min|dim|aug|sus[24]?|add[0-9]+|m7|m|7|9|11|13|6|5)?(?:_chop)?(?:\/[A-G][#b]?)?)\b/g;
 const CAPO_RE = /\bcapo\s*[:=]?\s*(\d{1,2})\b/i;

@@ -11,6 +11,7 @@ import {
   extractChordsFromLine,
   parseChordSheet,
   parseChordSheetWithWarnings,
+  parseHybridTextWithWarnings,
 } from "./chordSheetParser";
 import { inspectMidiBytes, MidiParseError, parseMidiBytes } from "./midiParser";
 
@@ -481,5 +482,68 @@ He's a pilgrim and a preacher, and a problem when he's stoned
     });
     expect(res.transposed_score.measures).toHaveLength(4);
     expect(res.musicxml).toContain("He&apos;s a poet");
+  });
+
+  it("parses hybrid sheets mixing INTRO TAB + VERSE Chords-over-Lyrics + CODA Riff TAB in sequence (The Pilgrim Chapter 33)", () => {
+    const hybridPilgrim = `Title: The Pilgrim, Chapter 33
+Artist: Kris Kristofferson
+
+INTRO:
+e|---0---0---0---0---|
+B|---2---3---2---0---|
+G|---2---2---2---2---|
+D|---2---2---2---2---|
+A|---0---0---0---0---|
+E|-------------------|
+
+VERSE 1:
+A (...sus4)    D (or Bm)    E7            A
+He's a poet, he's a picker, he's a prophet, he's a pusher
+A / G# F# (coda riff)
+He's a pilgrim and a preacher, and a problem when he's stoned
+
+CODA Riff:
+e|---0-------0---|---0-----------|
+B|---2-------3---|---2-----------|
+G|---2-------2---|---2-----------|
+D|---2-------2---|---2-----------|
+A|---0-------0---|---0-----------|
+E|---------------|---------------|
+`;
+
+    const { score, format } = parseHybridTextWithWarnings(hybridPilgrim);
+    expect(format).toBe("hybrid");
+    expect(score.title).toBe("The Pilgrim, Chapter 33");
+    expect(score.artist).toBe("Kris Kristofferson");
+
+    // 1-bar INTRO TAB + 4-bar VERSE (2 bars + 2 bars) + 2-bar CODA Riff TAB = 7 continuous measures
+    expect(score.measures).toHaveLength(7);
+    expect(score.measures.map((m) => m.number)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+    // Measure 1: INTRO guitar TAB (4 events with source_string populated)
+    expect(score.measures[0].events).toHaveLength(4);
+    expect(score.measures[0].events[0].notes[0].source_string).toBe(1);
+
+    // Measures 2-5: VERSE 1 Chords-over-Lyrics with aligned lyrics
+    expect(score.measures[1].events.map((e) => e.chord_symbol)).toEqual(["A", "D"]);
+    expect(score.measures[1].events[0].lyric).toContain("He's a poet");
+    expect(score.measures[2].events.map((e) => e.chord_symbol)).toEqual(["E7", "A"]);
+    expect(score.measures[3].events.map((e) => e.chord_symbol)).toEqual(["A", "G#"]);
+    expect(score.measures[4].events.map((e) => e.chord_symbol)).toEqual(["F#"]);
+
+    // Measures 6-7: CODA Riff guitar TAB (2 measures with source_string populated)
+    expect(score.measures[5].events).toHaveLength(2);
+    expect(score.measures[5].events[0].notes[0].source_string).toBe(1);
+    expect(score.measures[6].events).toHaveLength(1);
+    expect(score.measures[6].events[0].notes[0].source_string).toBe(1);
+
+    // End-to-end transposeAsciiLocal preserves all 7 measures
+    const res = transposeAsciiLocal({
+      tabText: hybridPilgrim,
+      config: getSkillPreset("intermediate"),
+    });
+    expect(res.transposed_score.measures).toHaveLength(7);
+    expect(res.musicxml).toContain("He&apos;s a poet");
+    expect(res.ascii_tab).toContain("E|");
   });
 });

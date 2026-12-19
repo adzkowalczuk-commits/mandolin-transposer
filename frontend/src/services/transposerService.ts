@@ -7,11 +7,7 @@ import { overridePlacement, transposeScore } from "../engine/pipeline";
 import { exportAsciiMandolin } from "../exporters/asciiMando";
 import { exportMusicxmlMandolin } from "../exporters/musicxmlMando";
 import { inspectAlphaTabBytes, parseAlphaTabBytes } from "../parsers/alphaTabParser";
-import { parseAsciiGuitarTab, TabParseError } from "../parsers/asciiTab";
-import {
-  ChordSheetParseError,
-  parseChordSheetWithWarnings,
-} from "../parsers/chordSheetParser";
+import { parseHybridTextWithWarnings } from "../parsers/chordSheetParser";
 import {
   extractGeminiWarnings,
   parseGeminiScoreJson,
@@ -90,36 +86,14 @@ export function transposeAsciiLocal(params: {
     ? resolveTuningPreset(params.tuningPreset, params.capo ?? 0)
     : null;
 
-  try {
-    const score = parseAsciiGuitarTab(params.tabText, {
-      title: params.title,
-      artist: params.artist,
-      tuning,
-      capo: params.capo,
-    });
-    return transposeScoreLocal(score, params.config);
-  } catch (err) {
-    if (!(err instanceof TabParseError)) {
-      throw err;
-    }
-    try {
-      const { score, warnings } = parseChordSheetWithWarnings(params.tabText, {
-        title: params.title,
-        artist: params.artist,
-        tuning,
-        tuningPreset: params.tuningPreset ?? null,
-        capo: params.capo ?? null,
-      });
-      return attachExtraWarnings(transposeScoreLocal(score, params.config), warnings);
-    } catch (chordErr) {
-      if (chordErr instanceof ChordSheetParseError) {
-        throw new TranspositionError(
-          "Could not find valid 6-string ASCII guitar TAB blocks or recognizable chord lines (Chords-over-Lyrics, barred charts, or ChordPro [Chord] brackets).",
-        );
-      }
-      throw chordErr;
-    }
-  }
+  const { score, warnings } = parseHybridTextWithWarnings(params.tabText, {
+    title: params.title,
+    artist: params.artist,
+    tuning,
+    tuningPreset: params.tuningPreset ?? null,
+    capo: params.capo ?? null,
+  });
+  return attachExtraWarnings(transposeScoreLocal(score, params.config), warnings);
 }
 
 export async function inspectFileLocal(file: File): Promise<InspectResponse> {
@@ -134,15 +108,7 @@ export async function inspectFileLocal(file: File): Promise<InspectResponse> {
   }
   if (ASCII_EXTS.has(ext)) {
     const text = new TextDecoder().decode(bytes);
-    let score: ScoreIR;
-    let format = "ascii_tab";
-    try {
-      score = parseAsciiGuitarTab(text);
-    } catch (err) {
-      if (!(err instanceof TabParseError)) throw err;
-      score = parseChordSheetWithWarnings(text).score;
-      format = "chord_sheet";
-    }
+    const { score, format } = parseHybridTextWithWarnings(text);
     return {
       filename: file.name,
       format,
@@ -193,20 +159,12 @@ export async function transposeFileLocal(params: {
     });
   } else if (ASCII_EXTS.has(ext)) {
     const text = new TextDecoder().decode(bytes);
-    try {
-      score = parseAsciiGuitarTab(text, {
-        tuning: tuningOverride,
-        capo: params.capo,
-      });
-    } catch (err) {
-      if (!(err instanceof TabParseError)) throw err;
-      const parsed = parseChordSheetWithWarnings(text, {
-        tuning: tuningOverride,
-        tuningPreset: params.tuningPreset ?? null,
-        capo: params.capo ?? null,
-      });
-      return attachExtraWarnings(transposeScoreLocal(parsed.score, params.config), parsed.warnings);
-    }
+    const parsed = parseHybridTextWithWarnings(text, {
+      tuning: tuningOverride,
+      tuningPreset: params.tuningPreset ?? null,
+      capo: params.capo ?? null,
+    });
+    return attachExtraWarnings(transposeScoreLocal(parsed.score, params.config), parsed.warnings);
   } else {
     throw new TranspositionError(`Unsupported file extension '.${ext}'.`);
   }
