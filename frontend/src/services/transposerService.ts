@@ -8,7 +8,12 @@ import { exportAsciiMandolin } from "../exporters/asciiMando";
 import { exportMusicxmlMandolin } from "../exporters/musicxmlMando";
 import { inspectAlphaTabBytes, parseAlphaTabBytes } from "../parsers/alphaTabParser";
 import { parseAsciiGuitarTab } from "../parsers/asciiTab";
+import { parseGeminiScoreJson } from "../parsers/geminiScoreParser";
 import { inspectMidiBytes, parseMidiBytes } from "../parsers/midiParser";
+import {
+  extractScoreWithGemini,
+  type GeminiModelId,
+} from "./geminiVisionClient";
 import type {
   EventOverride,
   InspectResponse,
@@ -151,3 +156,24 @@ export function applyOverridesLocal(
     musicxml: exportMusicxmlMandolin(updated),
   };
 }
+
+export async function transposePdfWithGemini(params: {
+  file: File;
+  apiKey: string;
+  model: GeminiModelId;
+  scanHint?: string;
+  config: TransposeConfig;
+  signal?: AbortSignal;
+}): Promise<TransposeResponse> {
+  const rawScore = await extractScoreWithGemini({
+    file: params.file,
+    apiKey: params.apiKey,
+    model: params.model,
+    scanHint: params.scanHint,
+    signal: params.signal,
+  });
+  const fallbackTitle = params.file.name.replace(/\.[^.]+$/, "") || "Scanned Guitar Score";
+  const scoreIr = parseGeminiScoreJson(rawScore, fallbackTitle);
+  return transposeScoreLocal(scoreIr, params.config);
+}
+

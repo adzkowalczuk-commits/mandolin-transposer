@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  GEMINI_MODELS,
+  getSavedGeminiApiKey,
+  getSavedGeminiModel,
+  saveGeminiApiKey,
+  saveGeminiModel,
+  type GeminiModelId,
+} from "../services/geminiVisionClient";
+import {
   getSavedOmrServerUrl,
   pollRemoteOmrJob,
   saveOmrServerUrl,
@@ -9,6 +17,7 @@ import {
   inspectFileLocal,
   transposeAsciiLocal,
   transposeFileLocal,
+  transposePdfWithGemini,
 } from "../services/transposerService";
 import type {
   InspectResponse,
@@ -58,9 +67,18 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   const [inspectInfo, setInspectInfo] = useState<InspectResponse | null>(null);
   const [selectedTrackIdx, setSelectedTrackIdx] = useState<number>(0);
 
-  // Optional Remote OMR state
+  // Gemini Vision PDF / Sheet Scan state
+  const [scanFile, setScanFile] = useState<File | null>(null);
+  const [isDraggingScan, setIsDraggingScan] = useState<boolean>(false);
+  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => getSavedGeminiApiKey());
+  const [showApiKey, setShowApiKey] = useState<boolean>(false);
+  const [geminiModel, setGeminiModel] = useState<GeminiModelId>(() => getSavedGeminiModel());
+  const [scanHint, setScanHint] = useState<string>("");
+  const [isScanningGemini, setIsScanningGemini] = useState<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Optional Remote homr OMR state (inside collapsible <details>)
   const [omrServerUrl, setOmrServerUrl] = useState<string>(() => getSavedOmrServerUrl());
-  const [omrFile, setOmrFile] = useState<File | null>(null);
   const [omrJob, setOmrJob] = useState<OMRJobStatusResponse | null>(null);
   const pollTimerRef = useRef<number | null>(null);
 
@@ -69,6 +87,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
       if (pollTimerRef.current !== null) {
         window.clearInterval(pollTimerRef.current);
       }
+      abortControllerRef.current?.abort();
     };
   }, []);
 
@@ -130,8 +149,43 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     }
   };
 
-  const handleOmrSubmit = async () => {
-    if (!omrFile) return;
+  const handleGeminiScan = async () => {
+    if (!scanFile) return;
+    onError(null);
+    const savedKey = saveGeminiApiKey(geminiApiKey);
+    setGeminiApiKey(savedKey);
+    saveGeminiModel(geminiModel);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setIsScanningGemini(true);
+    onBusyChange(true);
+
+    try {
+      const result = await transposePdfWithGemini({
+        file: scanFile,
+        apiKey: savedKey,
+        model: geminiModel,
+        scanHint: scanHint.trim() || undefined,
+        config,
+        signal: controller.signal,
+      });
+      onResult(result);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Gemini Vision PDF scan failed.");
+    } finally {
+      abortControllerRef.current = null;
+      setIsScanningGemini(false);
+      onBusyChange(false);
+    }
+  };
+
+  const handleCancelGeminiScan = () => {
+    abortControllerRef.current?.abort();
+  };
+
+  const handleRemoteOmrSubmit = async () => {
+    if (!scanFile) return;
     onError(null);
     const savedUrl = saveOmrServerUrl(omrServerUrl);
     setOmrServerUrl(savedUrl);
@@ -139,7 +193,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     try {
       const created = await submitRemoteOmrJob({
         serverUrl: savedUrl,
-        file: omrFile,
+        file: scanFile,
         config,
       });
       setOmrJob(created);
@@ -183,6 +237,17 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     }
   };
 
+  const handleScanDrop = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    setIsDraggingScan(false);
+    const dropped = e.dataTransfer.files?.[0] ?? null;
+    if (dropped) {
+      setScanFile(dropped);
+      setOmrJob(null);
+      onError(null);
+    }
+  };
+
   return (
     <section className="no-print rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-3">
@@ -191,7 +256,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             [
               ["ascii", "Paste ASCII TAB"],
               ["file", "Guitar Pro / MusicXML / MIDI"],
-              ["omr", "Remote PDF / Image OMR"],
+              ["omr", "PDF / Sheet Scan"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -329,65 +394,175 @@ export const InputPanel: React.FC<InputPanelProps> = ({
 
       {activeTab === "omr" && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-stone-200 bg-stone-50 p-3 text-xs">
-            <label className="block font-medium text-stone-700">
-              Remote OMR Server URL (optional online feature)
-            </label>
-            <div className="mt-1.5 flex gap-2">
-              <input
-                type="url"
-                value={omrServerUrl}
-                onChange={(e) => setOmrServerUrl(e.target.value)}
-                onBlur={() => setOmrServerUrl(saveOmrServerUrl(omrServerUrl))}
-                placeholder="http://127.0.0.1:8000"
-                className="flex-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs text-stone-900"
-              />
-            </div>
-            <p className="mt-1 text-[11px] text-stone-500">
-              Point to your local or LAN FastAPI backend running homr. Saved in localStorage.
-            </p>
-          </div>
-
-          <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-stone-300 bg-stone-50 p-6 text-center transition hover:border-amber-500 hover:bg-amber-50/40">
-            <span className="text-sm font-medium text-stone-700">
-              {omrFile
-                ? `Selected Scan: ${omrFile.name}`
-                : "Drop or select a Sheet Music PDF or Image (.pdf, .png, .jpg, .webp, .tif)"}
+          {/* Drag-and-drop PDF / Sheet Music upload */}
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingScan(true);
+            }}
+            onDragLeave={() => setIsDraggingScan(false)}
+            onDrop={handleScanDrop}
+            className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center transition ${
+              isDraggingScan
+                ? "border-amber-600 bg-amber-50"
+                : "border-stone-300 bg-stone-50 hover:border-amber-500 hover:bg-amber-50/40"
+            }`}
+          >
+            <span className="text-sm font-medium text-stone-800">
+              {scanFile
+                ? `Selected: ${scanFile.name} (${(scanFile.size / 1024).toFixed(0)} KB)`
+                : "Drag & drop or click to upload a Guitar TAB / Sheet Music PDF or Image"}
             </span>
             <span className="mt-1 text-xs text-stone-500">
-              Requires an online connection to your configured Remote OMR Server.
+              Supports .pdf, .png, .jpg, .webp, .tif (up to 18 MB) · Read directly via Gemini Vision in your browser
             </span>
             <input
               type="file"
               accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff"
               className="hidden"
               onChange={(e) => {
-                setOmrFile(e.target.files?.[0] ?? null);
+                setScanFile(e.target.files?.[0] ?? null);
                 setOmrJob(null);
               }}
             />
           </label>
 
-          <div className="flex items-center justify-between gap-3">
-            {omrJob ? (
-              <div className="text-xs text-stone-700">
-                <span className="font-semibold uppercase text-amber-800">{omrJob.status}</span>
-                {" — "}
-                {omrJob.progress_message}
-                {omrJob.page_count ? ` (${omrJob.page_count} page(s))` : ""}
+          {/* Gemini Vision API Key & Model Controls */}
+          <div className="grid grid-cols-1 gap-3 rounded-lg border border-stone-200 bg-stone-50 p-3.5 text-xs sm:grid-cols-12">
+            <div className="sm:col-span-7">
+              <div className="mb-1 flex items-center justify-between">
+                <label className="font-medium text-stone-800">Gemini API Key</label>
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[11px] font-medium text-amber-800 hover:underline"
+                >
+                  Get key at Google AI Studio &rarr;
+                </a>
               </div>
-            ) : (
-              <span className="text-xs text-stone-500">Up to 12 pages per PDF at 300 DPI.</span>
-            )}
-            <button
-              type="button"
-              disabled={isBusy || !omrFile || !omrServerUrl.trim()}
-              onClick={handleOmrSubmit}
-              className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
-            >
-              {isBusy ? "Recognizing..." : "Run Remote OMR"}
-            </button>
+              <div className="flex gap-1.5">
+                <input
+                  type={showApiKey ? "text" : "password"}
+                  value={geminiApiKey}
+                  onChange={(e) => setGeminiApiKey(e.target.value)}
+                  onBlur={() => setGeminiApiKey(saveGeminiApiKey(geminiApiKey))}
+                  placeholder="AIza..."
+                  autoComplete="off"
+                  className="flex-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs text-stone-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey((prev) => !prev)}
+                  className="rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                >
+                  {showApiKey ? "Hide" : "Show"}
+                </button>
+              </div>
+            </div>
+
+            <div className="sm:col-span-5">
+              <label className="mb-1 block font-medium text-stone-800">Gemini Vision Model</label>
+              <select
+                value={geminiModel}
+                onChange={(e) => {
+                  const next = e.target.value as GeminiModelId;
+                  setGeminiModel(next);
+                  saveGeminiModel(next);
+                }}
+                className="w-full rounded border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs text-stone-900"
+              >
+                {GEMINI_MODELS.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-12">
+              <label className="mb-1 block font-medium text-stone-800">
+                Optional Scan Hint
+              </label>
+              <input
+                type="text"
+                value={scanHint}
+                onChange={(e) => setScanHint(e.target.value)}
+                placeholder='e.g., "Transcribe guitar TAB on pages 1-2, ignore vocal staff"'
+                className="w-full rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900"
+              />
+            </div>
           </div>
+
+          {/* Primary Scan Action + Cancel */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-stone-500">
+              {isScanningGemini
+                ? `Reading sheet music with ${geminiModel}...`
+                : "API key is stored only in your browser's localStorage."}
+            </span>
+            <div className="flex items-center gap-2">
+              {isScanningGemini && (
+                <button
+                  type="button"
+                  onClick={handleCancelGeminiScan}
+                  className="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isBusy || !scanFile || !geminiApiKey.trim()}
+                onClick={handleGeminiScan}
+                className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isScanningGemini ? "Scanning PDF..." : "Scan & Transpose with Gemini"}
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Advanced Remote homr OMR Server */}
+          <details className="rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs">
+            <summary className="cursor-pointer font-medium text-stone-700 hover:text-stone-900">
+              Advanced: Remote homr OMR Server (self-hosted FastAPI)
+            </summary>
+            <div className="mt-3 space-y-2.5 border-t border-stone-200 pt-3">
+              <div>
+                <label className="mb-1 block font-medium text-stone-700">
+                  Remote OMR Server URL
+                </label>
+                <input
+                  type="url"
+                  value={omrServerUrl}
+                  onChange={(e) => setOmrServerUrl(e.target.value)}
+                  onBlur={() => setOmrServerUrl(saveOmrServerUrl(omrServerUrl))}
+                  placeholder="http://127.0.0.1:8000"
+                  className="w-full rounded border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs text-stone-900"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {omrJob ? (
+                  <span className="text-xs text-stone-700">
+                    <strong className="uppercase text-amber-800">{omrJob.status}</strong> —{" "}
+                    {omrJob.progress_message}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-stone-500">
+                    Sends the selected file above to your local/LAN homr backend.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={isBusy || !scanFile || !omrServerUrl.trim()}
+                  onClick={handleRemoteOmrSubmit}
+                  className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
+                >
+                  Run Remote homr
+                </button>
+              </div>
+            </div>
+          </details>
         </div>
       )}
     </section>
