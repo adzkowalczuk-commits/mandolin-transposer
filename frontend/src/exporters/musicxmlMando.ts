@@ -102,6 +102,30 @@ function renderRest(ticks: number, voice: number, staff: number): string {
   return `      <note><rest/><duration>${ticks}</duration><voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff></note>`;
 }
 
+function splitLyricAtMidpoint(lyric: string): [string, string] | null {
+  const trimmed = lyric.trim();
+  if (trimmed.length <= 22 || !trimmed.includes(" ")) {
+    return null;
+  }
+  const mid = Math.floor(trimmed.length / 2);
+  let bestSpace = -1;
+  let bestDist = Infinity;
+  for (let i = 1; i < trimmed.length - 1; i++) {
+    if (trimmed[i] === " ") {
+      const dist = Math.abs(i - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestSpace = i;
+      }
+    }
+  }
+  if (bestSpace === -1) return null;
+  const first = trimmed.slice(0, bestSpace).trim();
+  const second = trimmed.slice(bestSpace + 1).trim();
+  if (!first || !second) return null;
+  return [first, second];
+}
+
 function renderPitchedNote(
   placement: MandolinPlacement,
   ticks: number,
@@ -110,28 +134,37 @@ function renderPitchedNote(
   isChordMember: boolean,
   includeTabTechnical: boolean,
   lyricText: string | null = null,
+  tieType: "start" | "stop" | null = null,
 ): string {
   const [step, alter, octave] = midiToPitchParts(placement.midi_pitch);
   const [noteType, dotted] = durationToTypeAndDot(ticks / DIVISIONS);
   const chordXml = isChordMember ? "<chord/>" : "";
   const alterXml = alter !== 0 ? `<alter>${alter}</alter>` : "";
+  const tieXml = tieType ? `<tie type="${tieType}"/>` : "";
   const dotXml = dotted ? "<dot/>" : "";
 
-  let notationsXml = "";
+  const notationInner: string[] = [];
+  if (tieType) {
+    notationInner.push(`<tied type="${tieType}"/>`);
+  }
   if (includeTabTechnical) {
     let techExtra = "";
     if (placement.technique === "hammer_on") techExtra = `<hammer-on type="start">H</hammer-on>`;
     else if (placement.technique === "pull_off") techExtra = `<pull-off type="start">P</pull-off>`;
     else if (placement.technique === "bend") techExtra = `<bend><bend-alter>1</bend-alter></bend>`;
-    notationsXml = `<notations><technical><string>${placement.course}</string><fret>${placement.fret}</fret>${techExtra}</technical></notations>`;
+    notationInner.push(
+      `<technical><string>${placement.course}</string><fret>${placement.fret}</fret>${techExtra}</technical>`,
+    );
   }
+  const notationsXml =
+    notationInner.length > 0 ? `<notations>${notationInner.join("")}</notations>` : "";
 
   const lyricXml =
     !isChordMember && lyricText && lyricText.trim()
       ? `<lyric number="1"><text>${escapeXml(lyricText.trim())}</text></lyric>`
       : "";
 
-  return `      <note>${chordXml}<pitch><step>${step}</step>${alterXml}<octave>${octave}</octave></pitch><duration>${ticks}</duration><voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff>${notationsXml}${lyricXml}</note>`;
+  return `      <note>${chordXml}<pitch><step>${step}</step>${alterXml}<octave>${octave}</octave></pitch><duration>${ticks}</duration>${tieXml}<voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff>${notationsXml}${lyricXml}</note>`;
 }
 
 function emitStaffEvents(
@@ -163,19 +196,58 @@ function emitStaffEvents(
     if (ev.placements.length === 0) {
       lines.push(renderRest(evTicks, voice, staff));
     } else {
-      ev.placements.forEach((p, pIdx) => {
-        lines.push(
-          renderPitchedNote(
-            p,
-            evTicks,
-            voice,
-            staff,
-            pIdx > 0,
-            includeTabTechnical,
-            includeHarmony && pIdx === 0 ? (ev.lyric ?? null) : null,
-          ),
-        );
-      });
+      const splitLyrics =
+        ev.duration_beats >= 3 && ev.lyric ? splitLyricAtMidpoint(ev.lyric) : null;
+
+      if (splitLyrics) {
+        const firstTicks = Math.max(1, Math.round(evTicks / 2));
+        const secondTicks = Math.max(1, evTicks - firstTicks);
+        const [lyricFirst, lyricSecond] = splitLyrics;
+
+        ev.placements.forEach((p, pIdx) => {
+          lines.push(
+            renderPitchedNote(
+              p,
+              firstTicks,
+              voice,
+              staff,
+              pIdx > 0,
+              includeTabTechnical,
+              includeHarmony && pIdx === 0 ? lyricFirst : null,
+              "start",
+            ),
+          );
+        });
+        ev.placements.forEach((p, pIdx) => {
+          lines.push(
+            renderPitchedNote(
+              p,
+              secondTicks,
+              voice,
+              staff,
+              pIdx > 0,
+              includeTabTechnical,
+              includeHarmony && pIdx === 0 ? lyricSecond : null,
+              "stop",
+            ),
+          );
+        });
+      } else {
+        ev.placements.forEach((p, pIdx) => {
+          lines.push(
+            renderPitchedNote(
+              p,
+              evTicks,
+              voice,
+              staff,
+              pIdx > 0,
+              includeTabTechnical,
+              includeHarmony && pIdx === 0 ? (ev.lyric ?? null) : null,
+              null,
+            ),
+          );
+        });
+      }
     }
     cursorTicks += evTicks;
   }

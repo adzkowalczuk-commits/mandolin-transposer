@@ -280,4 +280,36 @@ Made a meal and threw it up on Sunday, I've got a lot of things to learn
     // Lyrics emitted in MusicXML for alphaTab
     expect(res.musicxml).toContain(`<lyric number="1"><text>Made a meal`);
   });
+
+  it("splits long whole-bar lyrics across two tied half-duration beats without truncating words", () => {
+    const creepSnippet = `Title: Creep Study
+G
+When you were here before
+B
+Couldn't look you in the eye
+`;
+    const res = transposeAsciiLocal({
+      tabText: creepSnippet,
+      config: getSkillPreset("intermediate"),
+    });
+
+    // Both whole-bar lyrics (>22 chars) must split into two tied half-notes each
+    expect(res.musicxml).toContain(`<tie type="start"/>`);
+    expect(res.musicxml).toContain(`<tie type="stop"/>`);
+    expect(res.musicxml).toContain(`<tied type="start"/>`);
+    expect(res.musicxml).toContain(`<tied type="stop"/>`);
+
+    // Extract all <lyric><text>...</text></lyric> values and confirm no words were lost
+    const lyricTexts = Array.from(
+      res.musicxml.matchAll(/<lyric number="1"><text>([^<]+)<\/text><\/lyric>/g),
+    ).map((m) => m[1]);
+
+    expect(lyricTexts).toHaveLength(4);
+    expect(`${lyricTexts[0]} ${lyricTexts[1]}`).toBe("When you were here before");
+    expect(`${lyricTexts[2]} ${lyricTexts[3]}`).toBe("Couldn&apos;t look you in the eye");
+    // Each split piece is shorter than the original 25+ char line
+    for (const piece of lyricTexts) {
+      expect(piece.length).toBeLessThanOrEqual(20);
+    }
+  });
 });

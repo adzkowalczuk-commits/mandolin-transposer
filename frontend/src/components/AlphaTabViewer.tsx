@@ -46,6 +46,34 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
   useEffect(() => {
     const api = apiRef.current;
     if (!api || !musicxml) return;
+
+    // Detect <lyric> tags and inspect max lyric phrase length
+    const lyricMatches = Array.from(
+      musicxml.matchAll(/<lyric[^>]*>\s*<text>([^<]*)<\/text>\s*<\/lyric>/g),
+    );
+    if (lyricMatches.length > 0) {
+      const maxLyricLen = lyricMatches.reduce(
+        (max, m) => Math.max(max, m[1].trim().length),
+        0,
+      );
+      api.settings.display.barsPerRow = maxLyricLen > 24 ? 3 : 4;
+      api.settings.display.stretchForce = 1.25;
+      const compactLyricFont = alphaTab.model.Font.fromJson("italic 11px Georgia, serif");
+      if (compactLyricFont) {
+        api.settings.display.resources.elementFonts.set(
+          alphaTab.NotationElement.EffectLyrics,
+          compactLyricFont,
+        );
+      }
+    } else {
+      api.settings.display.barsPerRow = -1;
+      api.settings.display.stretchForce = 1.0;
+      api.settings.display.resources.elementFonts.delete(
+        alphaTab.NotationElement.EffectLyrics,
+      );
+    }
+
+    api.updateSettings();
     const bytes = new TextEncoder().encode(musicxml);
     api.load(bytes);
   }, [musicxml]);
