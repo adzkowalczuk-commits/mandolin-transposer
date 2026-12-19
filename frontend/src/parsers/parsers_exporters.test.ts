@@ -1,11 +1,17 @@
 import { Midi } from "@tonejs/midi";
 import { describe, expect, it } from "vitest";
-import { getSkillPreset, guitarDropD } from "../engine/models";
+import { getSkillPreset, guitarDropD, TranspositionError } from "../engine/models";
 import { transposeScore } from "../engine/pipeline";
 import { exportAsciiMandolin } from "../exporters/asciiMando";
 import { exportMusicxmlMandolin } from "../exporters/musicxmlMando";
+import { transposeAsciiLocal } from "../services/transposerService";
 import { inspectAlphaTabBytes, parseAlphaTabBytes } from "./alphaTabParser";
 import { parseAsciiGuitarTab, TabParseError } from "./asciiTab";
+import {
+  extractChordsFromLine,
+  parseChordSheet,
+  parseChordSheetWithWarnings,
+} from "./chordSheetParser";
 import { inspectMidiBytes, MidiParseError, parseMidiBytes } from "./midiParser";
 
 const SAMPLE_FOLK_TAB = `Title: Wagon & Wheel <Test>
@@ -111,5 +117,106 @@ describe("midiParser.ts", () => {
     ]);
 
     expect(() => parseMidiBytes(new Uint8Array(), "empty.mid")).toThrow(MidiParseError);
+  });
+});
+
+describe("chordSheetParser.ts & automatic text fallback", () => {
+  it("distinguishes lyric lines containing 'I' or 'A' from standalone chord lines and detects Capo", () => {
+    const sheet = `Title: Acoustic Ballad
+Capo 2
+
+[Verse 1]
+Maybe I can see
+A
+The road ahead of me
+C      D      G
+Walking home tonight
+Chorus (To End):
+Em7    C/G    Dsus4
+`;
+    expect(extractChordsFromLine("Maybe I can see")).toBeNull();
+    expect(extractChordsFromLine("A")).toEqual(["A"]);
+    expect(extractChordsFromLine("[Verse 1]")).toBeNull();
+    expect(extractChordsFromLine("Chorus (To End):")).toBeNull();
+
+    const { score, warnings } = parseChordSheetWithWarnings(sheet);
+    expect(score.title).toBe("Acoustic Ballad");
+    expect(score.source_tuning.capo).toBe(2);
+    expect(warnings[0]).toContain("Detected Capo 2");
+
+    // Measure 1: standalone "A" = 4 beats
+    expect(score.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["A", 4],
+    ]);
+    // Measure 2: "C D G" = 1, 1, 2 beats
+    expect(score.measures[1].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["C", 1],
+      ["D", 1],
+      ["G", 2],
+    ]);
+    // Measure 3: "Em7 C/G Dsus4" = 1, 1, 2 beats
+    expect(score.measures[2].events.map((e) => e.chord_symbol)).toEqual([
+      "Em7",
+      "C/G",
+      "Dsus4",
+    ]);
+  });
+
+  it("parses barred chord charts and ChordPro inline brackets", () => {
+    const barred = parseChordSheet("| G | Em | C | D |\nG - D - Em - C (x2)\n");
+    expect(barred.measures).toHaveLength(2);
+    expect(barred.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["G", 1],
+      ["Em", 1],
+      ["C", 1],
+      ["D", 1],
+    ]);
+    expect(barred.measures[1].events.map((e) => e.chord_symbol)).toEqual(["G", "D", "Em", "C"]);
+
+    const chordPro = parseChordSheet("[C]They only seem to [D]come and go a[G]way");
+    expect(chordPro.measures).toHaveLength(1);
+    expect(chordPro.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["C", 1],
+      ["D", 1],
+      ["G", 2],
+    ]);
+  });
+
+  it("auto-falls back from ASCII TAB to chord sheet in transposeAsciiLocal under beginner and intermediate presets", () => {
+    const chordSheet = `Title: Campfire Song
+[Chorus]
+G     D     Em7    Cmaj7
+Singing by the fire tonight
+`;
+    const beg = transposeAsciiLocal({
+      tabText: chordSheet,
+      config: getSkillPreset("beginner"),
+    });
+    expect(beg.transposed_score.title).toBe("Campfire Song");
+    expect(beg.ascii_tab).toContain("E|");
+    expect(beg.musicxml).toContain("<staff-lines>4</staff-lines>");
+    // Beginner simplifies Em7 -> Em, Cmaj7 -> C and keeps frets <= 5
+    for (const m of beg.transposed_score.measures) {
+      for (const ev of m.events) {
+        for (const p of ev.placements) {
+          expect(p.fret).toBeLessThanOrEqual(5);
+        }
+      }
+    }
+
+    const inter = transposeAsciiLocal({
+      tabText: chordSheet,
+      config: getSkillPreset("intermediate"),
+    });
+    expect(inter.transposed_score.measures[0].events[0].used_dictionary_voicing).toBe(true);
+    expect(inter.transposed_score.measures[0].events[0].placements).toHaveLength(4);
+
+    // Pure lyrics with neither TAB nor chords throws clean TranspositionError
+    expect(() =>
+      transposeAsciiLocal({
+        tabText: "Maybe I can see the stars tonight\nNothing but plain lyrics here",
+        config: getSkillPreset("intermediate"),
+      }),
+    ).toThrow(TranspositionError);
   });
 });

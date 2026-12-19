@@ -254,7 +254,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
         <div className="flex flex-wrap gap-2">
           {(
             [
-              ["ascii", "Paste ASCII TAB"],
+              ["ascii", "Paste TAB / Chords"],
               ["file", "Guitar Pro / MusicXML / MIDI"],
               ["omr", "PDF / Sheet Scan"],
             ] as const
@@ -313,17 +313,22 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             onChange={(e) => setTabText(e.target.value)}
             rows={9}
             spellCheck={false}
-            placeholder="Paste 6-string ASCII guitar TAB here (e|, B|, G|, D|, A|, E|)..."
+            placeholder="Paste 6-string ASCII guitar TAB (e| B| G| D| A| E|), Chords & Lyrics, barred charts (| G | Em | C | D |), or ChordPro ([C]...[G]) — works 100% offline..."
             className="w-full rounded-lg border border-stone-300 bg-stone-50 p-3 font-mono text-xs leading-relaxed text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
           />
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setTabText(SAMPLE_ASCII_TAB)}
-              className="text-xs font-medium text-amber-800 hover:underline"
-            >
-              Load Bluegrass Sample
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setTabText(SAMPLE_ASCII_TAB)}
+                className="text-xs font-medium text-amber-800 hover:underline"
+              >
+                Load Bluegrass Sample
+              </button>
+              <span className="text-[11px] text-stone-500">
+                Supports 6-string guitar TAB &amp; Chords-over-Lyrics offline
+              </span>
+            </div>
             <button
               type="submit"
               disabled={isBusy || !tabText.trim()}
