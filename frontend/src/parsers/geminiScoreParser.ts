@@ -3,6 +3,7 @@ import {
   resolveTuningPreset,
   TranspositionError,
 } from "../engine/models";
+import { chordSymbolToMidiPitches, isValidChordToken } from "./chordSheetParser";
 import type {
   ChordEvent,
   Measure,
@@ -126,7 +127,7 @@ function parseCompactMeasureString(
     const notesStr = parts.slice(2).join("|").trim();
     const currentOffset = Math.round(offsetBeats * 10000) / 10000;
 
-    if (!notesStr || notesStr.toUpperCase() === "R") {
+    if (notesStr.toUpperCase() === "R") {
       events.push({
         offset_beats: currentOffset,
         duration_beats: durationBeats,
@@ -134,6 +135,37 @@ function parseCompactMeasureString(
         is_rest: true,
         chord_symbol: chordSymbol,
       });
+      offsetBeats += durationBeats;
+      continue;
+    }
+
+    if (!notesStr) {
+      if (chordSymbol && isValidChordToken(chordSymbol)) {
+        const synthPitches = chordSymbolToMidiPitches(chordSymbol, sourceTuning.capo);
+        const synthNotes: NoteEvent[] = synthPitches.map((midi) => ({
+          midi_pitch: midi,
+          duration_beats: durationBeats,
+          source_string: null,
+          source_fret: null,
+          technique: null,
+        }));
+        soundedNotes += synthNotes.length;
+        events.push({
+          offset_beats: currentOffset,
+          duration_beats: durationBeats,
+          notes: synthNotes,
+          is_rest: false,
+          chord_symbol: chordSymbol,
+        });
+      } else {
+        events.push({
+          offset_beats: currentOffset,
+          duration_beats: durationBeats,
+          notes: [],
+          is_rest: true,
+          chord_symbol: chordSymbol,
+        });
+      }
       offsetBeats += durationBeats;
       continue;
     }

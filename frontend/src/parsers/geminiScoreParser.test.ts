@@ -413,4 +413,73 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     expect(res.transposed_score.measures.map((m) => m.number)).toEqual([1, 2, 3, 4]);
     expect(res.transposed_score.summary_warnings).toContain("Page 1: Page 1 note");
   });
+
+  it("transcribes Chords-over-Lyrics screenshots (notes_source=chords_only with m<midi> chords) cleanly", async () => {
+    const chordsOnlyPayload = {
+      title: "The Pilgrim, Chapter 33",
+      tempo_bpm: 80,
+      time_signature_num: 4,
+      time_signature_den: 4,
+      tuning: "standard",
+      capo: 0,
+      notes_source: "chords_only",
+      warnings: [],
+      measures: [
+        "2|G|m43,m47,m50,m55;2|G|m43,m47,m50,m55",
+        "2|C|m48,m52,m55,m60;2|D|m50,m54,m57,m62",
+      ],
+    };
+
+    const parsed = parseGeminiScoreJson(chordsOnlyPayload);
+    expect(parsed.title).toBe("The Pilgrim, Chapter 33");
+    expect(parsed.measures).toHaveLength(2);
+    expect(parsed.measures[0].tempo_bpm).toBe(80);
+    expect(parsed.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["G", 2],
+      ["G", 2],
+    ]);
+    expect(parsed.measures[0].events[0].notes.map((n) => n.midi_pitch)).toEqual([43, 47, 50, 55]);
+    expect(parsed.measures[1].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["C", 2],
+      ["D", 2],
+    ]);
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: "STOP",
+              content: { parts: [{ text: JSON.stringify(chordsOnlyPayload) }] },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const screenshot = new File([new Uint8Array([137, 80, 78, 71])], "pilgrim_ug.png", {
+      type: "image/png",
+    });
+    const res = await transposePdfWithGemini({
+      file: screenshot,
+      apiKey: "AIzaChordsOnlyTest",
+      model: "gemini-helium",
+      config: getSkillPreset("intermediate"),
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const reqBody = JSON.parse(String(init.body));
+    expect(reqBody.generationConfig.responseSchema.properties.notes_source.enum).toContain(
+      "chords_only",
+    );
+    expect(reqBody.contents[0].parts[1].text).toContain("Chords-over-Lyrics");
+
+    expect(res.transposed_score.measures).toHaveLength(2);
+    expect(res.transposed_score.measures[0].events.map((e) => e.chord_symbol)).toEqual(["G", "G"]);
+    expect(res.transposed_score.measures[1].events.map((e) => e.chord_symbol)).toEqual(["C", "D"]);
+    expect(res.ascii_tab).toContain("E|");
+    expect(res.musicxml).toContain("<staff-lines>4</staff-lines>");
+  });
 });

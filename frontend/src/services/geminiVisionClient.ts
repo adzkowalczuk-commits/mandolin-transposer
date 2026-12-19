@@ -151,7 +151,7 @@ export const GEMINI_SCORE_RESPONSE_SCHEMA = {
     capo: { type: "INTEGER" },
     notes_source: {
       type: "STRING",
-      enum: ["tab", "notation", "mixed"],
+      enum: ["tab", "notation", "mixed", "chords_only"],
     },
     warnings: {
       type: "ARRAY",
@@ -166,20 +166,29 @@ export const GEMINI_SCORE_RESPONSE_SCHEMA = {
 
 function buildExtractionPrompt(scanHint?: string): string {
   const base = [
-    "You are an expert guitar sheet-music and tablature optical music recognition (OMR) transcriber.",
-    "Read the attached PDF or sheet-music image and extract the guitar part into the compact JSON schema.",
+    "You are an expert guitar sheet-music, tablature, and chord-chart optical music recognition (OMR) transcriber.",
+    "Read the attached PDF or image and extract the guitar part into the compact JSON schema.",
     "",
-    "Strict Rules:",
-    "1. Prioritize 6-string guitar TAB + chord symbols + stem rhythms. Skip vocal melody and lyric staves unless no guitar staff exists.",
-    "2. Output `measures` as an array of compact strings (one string per measure, in chronological order starting at measure 1).",
-    "3. Each measure string contains semicolon-separated beats in the exact format: `<duration>|<chord>|<notes>`",
+    "Step 1 — Detect Page Layout:",
+    "- CASE A (6-string guitar TAB or standard treble/grand staff notation is present): Prioritize 6-string guitar TAB + chord symbols + stem rhythms (`<string>:<fret>`), or standard staff notes (`m<midi>`) if no TAB staff exists. Skip vocal melody and lyric staves unless no guitar staff exists. Set `notes_source` to `tab`, `notation`, or `mixed`.",
+    "- CASE B (Chords-over-Lyrics / ChordPro sheet — chord symbols above text lyrics, with NO guitar TAB and NO standard music staff):",
+    "  * Transcribe the chord progression in reading order from top to bottom and left to right, and set `notes_source` to `chords_only`.",
+    '  * Completely IGNORE any chord-diagram legend or sidebar (such as "Chords: Guitar / Ukulele / Piano" chord boxes on the right side of Ultimate Guitar screenshots) and IGNORE parenthetical performance notes like `(...sus4)`, `(or Bm)`, `(coda riff)`, or `(modulate whole-step up)`.',
+    '  * Encode each chord in `<duration>|<chord>|<notes>` using standard guitar sounding MIDI pitches in `m<midi>` format (e.g. `2|G|m43,m47,m50,m55;2|C|m48,m52,m55,m60`).',
+    "  * Pace 4-chord full lyric lines across two 4/4 bars (`2` beats per chord) and 2-chord lines across one 4/4 bar (`2` beats per chord). Default `tempo_bpm` to `80` when no BPM is printed.",
+    "  * NEVER return an empty `measures` array when valid chord symbols appear above lyrics.",
+    "",
+    "Step 2 — Compact Measure Format Rules:",
+    "1. Output `measures` as an array of compact strings (one string per measure, in chronological order starting at measure 1).",
+    "2. Each measure string contains semicolon-separated beats in the exact format: `<duration>|<chord>|<notes>`",
     "   - `<duration>`: beat length as a decimal number (`1`, `0.5`, `1.5`, `2`, `0.25`, `4`).",
     "   - `<chord>`: chord symbol on that beat (e.g. `G`, `Em7`, `C/G`), or leave empty between the pipes (`||`).",
-    "   - `<notes>`: `R` for a rest; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard-notation-only fallback (sounding guitar MIDI pitch, e.g. `m55,m62`).",
-    '4. Example measure string: "1|G|3:4,1:3;0.5||3:5,1:5;0.5||3:7,1:7;1|C|5:3,4:2,3:0,2:1;1||R"',
+    "   - `<notes>`: `R` for a rest; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard-notation or chords-over-lyrics (sounding guitar MIDI pitch, e.g. `m43,m47,m50,m55`).",
+    '3. Example guitar TAB measure: "1|G|3:4,1:3;0.5||3:5,1:5;0.5||3:7,1:7;1|C|5:3,4:2,3:0,2:1;1||R"',
     '   Example with techniques: "0.5|Em|6:0,5:2,4:2;0.5||2:5h;0.5||2:7p;0.5||2:5s;2||R"',
     '   Example standard-notation fallback: "1|G|m55,m59,m62;1||m64;2||R"',
-    "5. Set `tuning` (`standard`, `drop_d`, `dadgad`, or `eb`), `capo` (`0..12`), `time_signature_num`, `time_signature_den`, `tempo_bpm`, `notes_source` (`tab`, `notation`, or `mixed`), and any `warnings`.",
+    '   Example chords-over-lyrics measure: "2|G|m43,m47,m50,m55;2|C|m48,m52,m55,m60"',
+    "4. Set `tuning` (`standard`, `drop_d`, `dadgad`, or `eb`), `capo` (`0..12`), `time_signature_num`, `time_signature_den`, `tempo_bpm`, `notes_source` (`tab`, `notation`, `mixed`, or `chords_only`), and any `warnings`.",
   ];
   const hint = scanHint?.trim();
   if (hint) {
