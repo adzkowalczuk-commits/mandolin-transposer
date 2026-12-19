@@ -96,10 +96,19 @@ function renderHarmony(chordSymbol: string): string {
   return `      <harmony><root><root-step>${step}</root-step>${alterXml}</root><kind text="${escapeXml(suffix)}">${kindVal}</kind>${bassXml}</harmony>`;
 }
 
-function renderRest(ticks: number, voice: number, staff: number): string {
+function renderRest(
+  ticks: number,
+  voice: number,
+  staff: number,
+  lyricText: string | null = null,
+): string {
   const [noteType, dotted] = durationToTypeAndDot(ticks / DIVISIONS);
   const dotXml = dotted ? "<dot/>" : "";
-  return `      <note><rest/><duration>${ticks}</duration><voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff></note>`;
+  const lyricXml =
+    lyricText && lyricText.trim()
+      ? `<lyric number="1"><text>${escapeXml(lyricText.trim())}</text></lyric>`
+      : "";
+  return `      <note><rest/><duration>${ticks}</duration><voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff>${lyricXml}</note>`;
 }
 
 function splitLyricAtMidpoint(lyric: string): [string, string] | null {
@@ -194,7 +203,7 @@ function emitStaffEvents(
     }
 
     if (ev.placements.length === 0) {
-      lines.push(renderRest(evTicks, voice, staff));
+      lines.push(renderRest(evTicks, voice, staff, includeHarmony ? (ev.lyric ?? null) : null));
     } else {
       const splitLyrics =
         ev.duration_beats >= 3 && ev.lyric ? splitLyricAtMidpoint(ev.lyric) : null;

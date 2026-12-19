@@ -312,4 +312,112 @@ Couldn't look you in the eye
       expect(piece.length).toBeLessThanOrEqual(20);
     }
   });
+
+  it("preserves ChordPro leading lyrics, aligns pickups to 4/4 bars, supports [tacet]/[N.C.] rests, and extracts top header title (Help Me, Rhonda)", () => {
+    const rhondaSnippet = `Help Me Rhonda" by the Beach Boys
+
+Verse 1:
+Well,[C]since she put me down, [F]I've been going out of my [C]head
+I come in late at night and every [F]mornin' I just lay in [C]bed
+[Am]Rhonda you look so fine
+And I [F]know it wouldn't take much time
+For you to [C]help me Rhonda
+[tacet]Bau bau bau bau bau Ahhhh
+`;
+
+    const score = parseChordSheet(rhondaSnippet);
+
+    // 1. Extracted title from top header line with stray unmatched quote cleaned
+    expect(score.title).toBe("Help Me Rhonda by the Beach Boys");
+    expect(score.title).not.toBe("Untitled Chord Sheet");
+
+    // 6 lyric lines -> 6 complete 4/4 measures (every measure sums to 4 beats)
+    expect(score.measures).toHaveLength(6);
+    for (const m of score.measures) {
+      const totalBeats = m.events.reduce((sum, ev) => sum + ev.duration_beats, 0);
+      expect(totalBeats).toBe(4);
+    }
+
+    // Measure 1: short pickup "Well," prepended to [C] on Beat 1
+    expect(score.measures[0].events[0].chord_symbol).toBe("C");
+    expect(score.measures[0].events[0].offset_beats).toBe(0);
+    expect(score.measures[0].events[0].lyric).toBe("Well, since she put me down,");
+
+    // Measure 2: >18 char vocal pickup -> 2-beat rest on beats 1-2, then F (1) + C (1) on beats 3-4
+    expect(score.measures[1].events).toHaveLength(3);
+    expect(score.measures[1].events[0]).toMatchObject({
+      offset_beats: 0,
+      duration_beats: 2,
+      is_rest: true,
+      notes: [],
+      chord_symbol: null,
+      lyric: "I come in late at night and every",
+    });
+    expect(score.measures[1].events[1]).toMatchObject({
+      offset_beats: 2,
+      duration_beats: 1,
+      chord_symbol: "F",
+    });
+    expect(score.measures[1].events[2]).toMatchObject({
+      offset_beats: 3,
+      duration_beats: 1,
+      chord_symbol: "C",
+    });
+
+    // Measure 3: [Am]Rhonda you look so fine starts cleanly on Beat 1 of Measure 3
+    expect(score.measures[2].number).toBe(3);
+    expect(score.measures[2].events[0]).toMatchObject({
+      offset_beats: 0,
+      duration_beats: 4,
+      chord_symbol: "Am",
+      lyric: "Rhonda you look so fine",
+    });
+
+    // Measure 4 & 5: short pickups "And I" and "For you to" preserved
+    expect(score.measures[3].events[0].lyric).toBe("And I know it wouldn't take much time");
+    expect(score.measures[4].events[0].lyric).toBe("For you to help me Rhonda");
+
+    // Measure 6: [tacet] parsed as rest with chord_symbol "N.C." and intact lyric
+    expect(score.measures[5].events).toHaveLength(1);
+    expect(score.measures[5].events[0]).toMatchObject({
+      offset_beats: 0,
+      duration_beats: 4,
+      is_rest: true,
+      notes: [],
+      chord_symbol: "N.C.",
+      lyric: "Bau bau bau bau bau Ahhhh",
+    });
+
+    // Also verify standalone N.C. on a chord line and [no chord] directive
+    const ncChart = parseChordSheet("G   N.C.   C   D\nSing stop now go\n[no chord]Quiet bar\n");
+    expect(ncChart.measures[0].events[1]).toMatchObject({
+      is_rest: true,
+      notes: [],
+      chord_symbol: "N.C.",
+      lyric: "stop",
+    });
+    expect(ncChart.measures[1].events[0]).toMatchObject({
+      is_rest: true,
+      notes: [],
+      chord_symbol: "N.C.",
+      lyric: "Quiet bar",
+    });
+
+    // End-to-end transposition & MusicXML export
+    const res = transposeAsciiLocal({
+      tabText: rhondaSnippet,
+      config: getSkillPreset("intermediate"),
+    });
+
+    expect(res.transposed_score.title).toBe("Help Me Rhonda by the Beach Boys");
+    expect(res.musicxml).toContain("Well, since she put me down,");
+    expect(res.musicxml).toContain(
+      `<rest/><duration>960</duration><voice>1</voice><type>half</type><staff>1</staff><lyric number="1"><text>I come in late at night and every</text></lyric>`,
+    );
+    expect(res.musicxml).toContain("And I");
+    expect(res.musicxml).toContain("For you to");
+    expect(res.musicxml).toContain(
+      `<rest/><duration>1920</duration><voice>1</voice><type>whole</type><staff>1</staff><lyric number="1"><text>Bau bau bau bau bau Ahhhh</text></lyric>`,
+    );
+  });
 });
