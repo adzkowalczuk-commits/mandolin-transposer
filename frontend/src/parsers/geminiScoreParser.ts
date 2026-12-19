@@ -3,7 +3,7 @@ import {
   resolveTuningPreset,
   TranspositionError,
 } from "../engine/models";
-import { chordSymbolToMidiPitches, isValidChordToken } from "./chordSheetParser";
+import { chordSymbolToGuitarMidi } from "./chordSheetParser";
 import type {
   ChordEvent,
   Measure,
@@ -33,6 +33,7 @@ const COMPACT_TECH_MAP: Record<string, TechniqueType> = {
 
 const COMPACT_TAB_NOTE_RE = /^([1-6]):(\d{1,2})([hpsb])?$/i;
 const COMPACT_MIDI_NOTE_RE = /^m(\d{1,3})([hpsb])?$/i;
+const NO_CHORD_RE = /^(?:tacet|n\.?c\.?|no\s+chord)$/i;
 
 export class GeminiScoreParseError extends TranspositionError {
   constructor(message: string) {
@@ -124,38 +125,34 @@ function parseCompactMeasureString(
 
     const chordText = parts[1].trim();
     const chordSymbol = chordText.length > 0 ? chordText : null;
-    const notesStr = parts.slice(2).join("|").trim();
+    const notesStr = parts[2].trim();
+    const rawLyric = parts.length > 3 ? parts.slice(3).join("|").replace(/\s+/g, " ").trim() : "";
+    const lyric = rawLyric.length > 0 ? rawLyric : null;
     const currentOffset = Math.round(offsetBeats * 10000) / 10000;
 
-    if (notesStr.toUpperCase() === "R") {
-      events.push({
-        offset_beats: currentOffset,
-        duration_beats: durationBeats,
-        notes: [],
-        is_rest: true,
-        chord_symbol: chordSymbol,
-      });
-      offsetBeats += durationBeats;
-      continue;
-    }
+    if (!notesStr || notesStr.toUpperCase() === "R") {
+      const realizedPitches =
+        chordSymbol && !NO_CHORD_RE.test(chordSymbol)
+          ? chordSymbolToGuitarMidi(chordSymbol, sourceTuning.capo)
+          : [];
 
-    if (!notesStr) {
-      if (chordSymbol && isValidChordToken(chordSymbol)) {
-        const synthPitches = chordSymbolToMidiPitches(chordSymbol, sourceTuning.capo);
-        const synthNotes: NoteEvent[] = synthPitches.map((midi) => ({
+      if (realizedPitches.length > 0) {
+        const realizedNotes: NoteEvent[] = realizedPitches.map((midi, nIdx) => ({
           midi_pitch: midi,
           duration_beats: durationBeats,
           source_string: null,
           source_fret: null,
           technique: null,
+          lyric: nIdx === 0 ? lyric : null,
         }));
-        soundedNotes += synthNotes.length;
+        soundedNotes += realizedNotes.length;
         events.push({
           offset_beats: currentOffset,
           duration_beats: durationBeats,
-          notes: synthNotes,
+          notes: realizedNotes,
           is_rest: false,
           chord_symbol: chordSymbol,
+          lyric,
         });
       } else {
         events.push({
@@ -164,6 +161,7 @@ function parseCompactMeasureString(
           notes: [],
           is_rest: true,
           chord_symbol: chordSymbol,
+          lyric,
         });
       }
       offsetBeats += durationBeats;
@@ -191,6 +189,7 @@ function parseCompactMeasureString(
               source_string: strNum,
               source_fret: fretNum,
               technique: tech,
+              lyric: parsedNotes.length === 0 ? lyric : null,
             });
             soundedNotes += 1;
           } catch {
@@ -211,6 +210,7 @@ function parseCompactMeasureString(
             source_string: null,
             source_fret: null,
             technique: tech,
+            lyric: parsedNotes.length === 0 ? lyric : null,
           });
           soundedNotes += 1;
         }
@@ -224,6 +224,7 @@ function parseCompactMeasureString(
         notes: parsedNotes,
         is_rest: false,
         chord_symbol: chordSymbol,
+        lyric,
       });
     } else {
       events.push({
@@ -232,6 +233,7 @@ function parseCompactMeasureString(
         notes: [],
         is_rest: true,
         chord_symbol: chordSymbol,
+        lyric,
       });
     }
     offsetBeats += durationBeats;

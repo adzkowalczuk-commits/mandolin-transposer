@@ -168,6 +168,18 @@ export function chordSymbolToMidiPitches(symbol: string, capo = 0): number[] {
   return Array.from(new Set(pitches)).sort((a, b) => a - b);
 }
 
+/**
+ * Convert any valid chord symbol (including slash bass such as G/F# or A/G#)
+ * into sounding guitar MIDI pitches. Returns [] for N.C., tacet, or unrecognized tokens.
+ */
+export function chordSymbolToGuitarMidi(chordSymbol: string, capo = 0): number[] {
+  const cleaned = chordSymbol.trim();
+  if (!cleaned || NO_CHORD_DIRECTIVE_RE.test(cleaned) || !CHORD_TOKEN_RE.test(cleaned)) {
+    return [];
+  }
+  return chordSymbolToMidiPitches(cleaned, capo);
+}
+
 function isIgnorableHeaderOrLegend(trimmed: string): boolean {
   if (!trimmed) return true;
   if (TITLE_RE.test(trimmed) || ARTIST_RE.test(trimmed)) return true;

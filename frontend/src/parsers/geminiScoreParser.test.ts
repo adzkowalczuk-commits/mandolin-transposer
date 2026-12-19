@@ -11,6 +11,7 @@ import {
   transposePdfWithGemini,
   transposeScoreLocal,
 } from "../services/transposerService";
+import { chordSymbolToGuitarMidi } from "./chordSheetParser";
 import {
   extractGeminiWarnings,
   GeminiScoreParseError,
@@ -481,5 +482,82 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     expect(res.transposed_score.measures[1].events.map((e) => e.chord_symbol)).toEqual(["C", "D"]);
     expect(res.ascii_tab).toContain("E|");
     expect(res.musicxml).toContain("<staff-lines>4</staff-lines>");
+  });
+
+  it("realizes chord-only R beats with 4th lyric field, supports hybrid TAB + Chords-over-Lyrics, and keeps N.C. as a true rest", () => {
+    // 1. chordSymbolToGuitarMidi helper (including slash bass & no-chord tokens)
+    expect(chordSymbolToGuitarMidi("G")).toEqual([43, 47, 50, 55]);
+    expect(chordSymbolToGuitarMidi("G/F#")[0]).toBe(42);
+    expect(chordSymbolToGuitarMidi("A/G#")[0]).toBe(44);
+    expect(chordSymbolToGuitarMidi("N.C.")).toEqual([]);
+    expect(chordSymbolToGuitarMidi("tacet")).toEqual([]);
+    expect(chordSymbolToGuitarMidi("not-a-chord")).toEqual([]);
+
+    // 2. Chord-only beats ("2|G|R|See him wasted on;2|G|R|the sidewalk in his")
+    const chordOnlyScore = parseGeminiScoreJson({
+      title: "Pilgrim Verse",
+      tempo_bpm: 80,
+      time_signature_num: 4,
+      time_signature_den: 4,
+      tuning: "standard",
+      capo: 0,
+      notes_source: "chords_only",
+      warnings: [],
+      measures: ["2|G|R|See him wasted on;2|G|R|the sidewalk in his"],
+    });
+    expect(chordOnlyScore.measures).toHaveLength(1);
+    const [b1, b2] = chordOnlyScore.measures[0].events;
+    expect(b1.is_rest).toBe(false);
+    expect(b1.chord_symbol).toBe("G");
+    expect(b1.notes.map((n) => n.midi_pitch)).toEqual([43, 47, 50, 55]);
+    expect(b1.lyric).toBe("See him wasted on");
+    expect(b1.notes[0].lyric).toBe("See him wasted on");
+    expect(b2.is_rest).toBe(false);
+    expect(b2.lyric).toBe("the sidewalk in his");
+
+    // 3. Hybrid TAB + Chords-over-Lyrics + N.C. spoken intro rest
+    const hybridScore = parseGeminiScoreJson({
+      title: "The Pilgrim Hybrid",
+      tempo_bpm: 80,
+      time_signature_num: 4,
+      time_signature_den: 4,
+      tuning: "standard",
+      capo: 0,
+      notes_source: "mixed",
+      warnings: [],
+      measures: [
+        "4|N.C.|R|Spoken intro",
+        "1|G|6:3;1||4:0,3:0,2:0,1:3",
+        "2|C|R|Wearin' yesterday's;2|G|R|misfortunes",
+      ],
+    });
+    expect(hybridScore.measures).toHaveLength(3);
+
+    // Measure 1: N.C. stays a true rest with lyric preserved
+    const m1Ev = hybridScore.measures[0].events[0];
+    expect(m1Ev.is_rest).toBe(true);
+    expect(m1Ev.notes).toEqual([]);
+    expect(m1Ev.chord_symbol).toBe("N.C.");
+    expect(m1Ev.lyric).toBe("Spoken intro");
+
+    // Measure 2: TAB measure
+    expect(hybridScore.measures[1].events[0].is_rest).toBe(false);
+    expect(hybridScore.measures[1].events[0].notes[0].source_string).toBe(6);
+
+    // Measure 3: Realized C & G chord beats with lyrics (zero silent chord bars)
+    const [m3Ev0, m3Ev1] = hybridScore.measures[2].events;
+    expect(m3Ev0.is_rest).toBe(false);
+    expect(m3Ev0.chord_symbol).toBe("C");
+    expect(m3Ev0.notes.length).toBeGreaterThanOrEqual(3);
+    expect(m3Ev0.lyric).toBe("Wearin' yesterday's");
+    expect(m3Ev1.is_rest).toBe(false);
+    expect(m3Ev1.chord_symbol).toBe("G");
+    expect(m3Ev1.lyric).toBe("misfortunes");
+
+    // End-to-end transposition exports lyrics into MusicXML for alphaTab
+    const transposed = transposeScoreLocal(hybridScore, getSkillPreset("intermediate"));
+    expect(transposed.musicxml).toContain("<text>Spoken intro</text>");
+    expect(transposed.musicxml).toContain("<text>Wearin&apos; yesterday&apos;s</text>");
+    expect(transposed.musicxml).toContain("<text>misfortunes</text>");
   });
 });
