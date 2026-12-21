@@ -14,6 +14,8 @@ import {
   parseHybridTextWithWarnings,
 } from "./chordSheetParser";
 import { inspectMidiBytes, MidiParseError, parseMidiBytes } from "./midiParser";
+import { indexTextSongbook } from "./songbookIndexer";
+import { parseUnifiedText } from "./unifiedTextParser";
 
 const SAMPLE_FOLK_TAB = `Title: Wagon & Wheel <Test>
 Artist: Traditional
@@ -545,5 +547,87 @@ E|---------------|---------------|
     expect(res.transposed_score.measures).toHaveLength(7);
     expect(res.musicxml).toContain("He&apos;s a poet");
     expect(res.ascii_tab).toContain("E|");
+  });
+
+  it("indexes multi-song text songbooks on {new_song}, === dividers, and new Title/Verse 1 restarts", () => {
+    const multiSongDump = `{title: Wagon Wheel}
+{artist: Old Crow Medicine Show}
+[G]Headed down south to the [D]land of the pines
+{new_song}
+Title: Red River Valley
+===
+Amazing Grace
+Verse 1:
+G        C        G
+Amazing grace how sweet the sound
+`;
+    const entries = indexTextSongbook(multiSongDump);
+    expect(entries).toHaveLength(2);
+    expect(entries[0].title).toBe("Wagon Wheel");
+    expect(entries[0].artist).toBe("Old Crow Medicine Show");
+    expect(entries[0].detectedFormat).toBe("chordpro");
+    expect(entries[1].title).toBe("Amazing Grace");
+    expect(entries[1].detectedFormat).toBe("chords_lyrics");
+
+    // Explicit === divider between two full songs
+    const dividedSongs = `Title: Song One
+G   C   D
+First song lyrics here
+===
+Title: Song Two
+Am  F   C   G
+Second song lyrics here
+`;
+    const dividedEntries = indexTextSongbook(dividedSongs);
+    expect(dividedEntries).toHaveLength(2);
+    expect(dividedEntries.map((e) => e.title)).toEqual(["Song One", "Song Two"]);
+
+    // Single song returns exactly 1 entry
+    const single = indexTextSongbook("Title: Solo Song\nG  D  Em  C\nJust one song here\n");
+    expect(single).toHaveLength(1);
+    expect(single[0].title).toBe("Solo Song");
+  });
+
+  it("parses Chord Grids with % repeat-measure expansion, / beat continuations, and 3/4 waltz time", () => {
+    // 4/4 chord grid: | G / / / | % | C D7 |
+    const grid44 = parseUnifiedText(`Title: Bluegrass Grid
+| G / / / | % | C D7 |
+`);
+    expect(grid44.detectedFormat).toBe("chord_grid");
+    expect(grid44.score.measures).toHaveLength(3);
+    expect(grid44.score.measures[0].time_signature).toEqual([4, 4]);
+    expect(grid44.score.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["G", 4],
+    ]);
+    // Measure 2 expands `%` repeat of Measure 1 (G for 4 beats)
+    expect(grid44.score.measures[1].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["G", 4],
+    ]);
+    // Measure 3 splits C and D7 evenly across 4 beats
+    expect(grid44.score.measures[2].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["C", 2],
+      ["D7", 2],
+    ]);
+
+    // 3/4 waltz chord grid: | G / / | % | C D7 / |
+    const waltz = parseUnifiedText(`Title: Tennessee Waltz Grid
+Time: 3/4
+| G / / | % | C D7 / |
+`);
+    expect(waltz.detectedFormat).toBe("chord_grid");
+    expect(waltz.score.measures).toHaveLength(3);
+    for (const m of waltz.score.measures) {
+      expect(m.time_signature).toEqual([3, 4]);
+    }
+    expect(waltz.score.measures[0].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["G", 3],
+    ]);
+    expect(waltz.score.measures[1].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["G", 3],
+    ]);
+    expect(waltz.score.measures[2].events.map((e) => [e.chord_symbol, e.duration_beats])).toEqual([
+      ["C", 1],
+      ["D7", 2],
+    ]);
   });
 });

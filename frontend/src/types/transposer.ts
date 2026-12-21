@@ -4,6 +4,27 @@ export type TechniqueType = "hammer_on" | "pull_off" | "slide" | "bend" | "mute"
 export type ChordVoicingTier = "beginner" | "intermediate" | "expert";
 export type SkillLevel = ChordVoicingTier | "custom";
 
+export type DetectedMusicFormat =
+  | "ascii_tab"
+  | "chords_lyrics"
+  | "chordpro"
+  | "hybrid"
+  | "single_staff"
+  | "pvg_grand_staff"
+  | "dual_staff_tab"
+  | "chord_grid";
+
+export interface SongEntry {
+  id: string;
+  index: number;
+  title: string;
+  artist: string | null;
+  startPage: number;
+  endPage: number;
+  rawTextSlice: string | null;
+  detectedFormat: DetectedMusicFormat;
+}
+
 export interface TuningSpec {
   name: string;
   open_midi_pitches: number[];

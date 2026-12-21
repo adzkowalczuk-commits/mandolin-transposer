@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { indexPdfSongbook, indexTextSongbook } from "../parsers/songbookIndexer";
 import {
   GEMINI_MODELS,
   getSavedGeminiApiKey,
@@ -18,14 +19,28 @@ import {
   transposeAsciiLocal,
   transposeBatchWithGemini,
   transposeFileLocal,
+  transposePdfWithGemini,
 } from "../services/transposerService";
 import type {
+  DetectedMusicFormat,
   InspectResponse,
   OMRJobStatusResponse,
+  SongEntry,
   TransposeConfig,
   TransposeResponse,
   TuningPresetName,
 } from "../types/transposer";
+
+const FORMAT_BADGE_LABELS: Record<DetectedMusicFormat, string> = {
+  ascii_tab: "ASCII TAB",
+  chords_lyrics: "Chords & Lyrics",
+  chordpro: "ChordPro",
+  hybrid: "Hybrid TAB + Chords",
+  single_staff: "Single Staff",
+  pvg_grand_staff: "PVG Grand Staff",
+  dual_staff_tab: "Dual Staff + TAB",
+  chord_grid: "Chord Grid",
+};
 
 const SAMPLE_ASCII_TAB = `Title: Bluegrass Porch Progression
 Artist: Traditional
@@ -57,10 +72,11 @@ export const InputPanel: React.FC<InputPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<InputTab>("ascii");
 
-  // ASCII state
+  // ASCII / Text songbook state
   const [tabText, setTabText] = useState<string>(SAMPLE_ASCII_TAB);
   const [tuningPreset, setTuningPreset] = useState<TuningPresetName | "">("");
   const [capo, setCapo] = useState<number>(0);
+  const [textSongbookEntries, setTextSongbookEntries] = useState<SongEntry[]>([]);
 
   // Score file state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -69,6 +85,8 @@ export const InputPanel: React.FC<InputPanelProps> = ({
 
   // Gemini Vision PDF / Sheet Scan state (single PDF or multiple sorted images)
   const [scanFiles, setScanFiles] = useState<File[]>([]);
+  const [pdfSongbookEntries, setPdfSongbookEntries] = useState<SongEntry[]>([]);
+  const [isIndexingPdf, setIsIndexingPdf] = useState<boolean>(false);
   const [isDraggingScan, setIsDraggingScan] = useState<boolean>(false);
   const [geminiApiKey, setGeminiApiKey] = useState<string>(() => getSavedGeminiApiKey());
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
@@ -95,6 +113,12 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   const handleAsciiSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onError(null);
+    const entries = indexTextSongbook(tabText);
+    if (entries.length >= 2) {
+      setTextSongbookEntries(entries);
+      return;
+    }
+    setTextSongbookEntries([]);
     onBusyChange(true);
     try {
       const result = transposeAsciiLocal({
@@ -106,6 +130,27 @@ export const InputPanel: React.FC<InputPanelProps> = ({
       onResult(result);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to transpose ASCII TAB.");
+    } finally {
+      onBusyChange(false);
+    }
+  };
+
+  const handleTransposeTextSongEntry = (entry: SongEntry) => {
+    if (!entry.rawTextSlice) return;
+    onError(null);
+    onBusyChange(true);
+    try {
+      const result = transposeAsciiLocal({
+        tabText: entry.rawTextSlice,
+        title: entry.title,
+        artist: entry.artist ?? undefined,
+        tuningPreset: tuningPreset || undefined,
+        capo: capo > 0 ? capo : undefined,
+        config,
+      });
+      onResult(result);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : `Failed to transpose "${entry.title}".`);
     } finally {
       onBusyChange(false);
     }
@@ -263,15 +308,84 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     }
   };
 
+  const handleSelectScanFiles = async (fileList: FileList | null) => {
+    const selected = normalizeSelectedScanFiles(fileList);
+    setScanFiles(selected);
+    setPdfSongbookEntries([]);
+    setOmrJob(null);
+    onError(null);
+
+    if (
+      selected.length === 1 &&
+      (selected[0].name.toLowerCase().endsWith(".pdf") || selected[0].type === "application/pdf")
+    ) {
+      setIsIndexingPdf(true);
+      try {
+        const entries = await indexPdfSongbook(selected[0], {
+          apiKey: geminiApiKey.trim() || undefined,
+          model: geminiModel,
+        });
+        if (entries.length >= 2) {
+          setPdfSongbookEntries(entries);
+        }
+      } catch {
+        // Proceed with single-song PDF workflow on index error
+      } finally {
+        setIsIndexingPdf(false);
+      }
+    }
+  };
+
+  const handleTransposePdfSongEntry = async (entry: SongEntry) => {
+    const pdfFile = scanFiles[0];
+    if (!pdfFile) return;
+    onError(null);
+    const savedKey = saveGeminiApiKey(geminiApiKey);
+    setGeminiApiKey(savedKey);
+    saveGeminiModel(geminiModel);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setIsScanningGemini(true);
+    setScanProgressText(
+      `Reading "${entry.title}" (pages ${entry.startPage}–${entry.endPage}) with ${geminiModel}...`,
+    );
+    onBusyChange(true);
+
+    try {
+      const result = await transposePdfWithGemini({
+        file: pdfFile,
+        apiKey: savedKey,
+        model: geminiModel,
+        scanHint: scanHint.trim() || undefined,
+        startPage: entry.startPage,
+        endPage: entry.endPage,
+        formatHint: entry.detectedFormat,
+        config,
+        signal: controller.signal,
+      });
+      onResult(result);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : `Failed to scan "${entry.title}".`);
+    } finally {
+      abortControllerRef.current = null;
+      setIsScanningGemini(false);
+      setScanProgressText("");
+      onBusyChange(false);
+    }
+  };
+
+  const handleResetPdfScan = () => {
+    setScanFiles([]);
+    setPdfSongbookEntries([]);
+    setOmrJob(null);
+    onError(null);
+  };
+
   const handleScanDrop = (e: React.DragEvent<HTMLLabelElement>) => {
     e.preventDefault();
     setIsDraggingScan(false);
-    const selected = normalizeSelectedScanFiles(e.dataTransfer.files);
-    if (selected.length > 0) {
-      setScanFiles(selected);
-      setOmrJob(null);
-      onError(null);
-    }
+    void handleSelectScanFiles(e.dataTransfer.files);
   };
 
   return (
@@ -336,23 +450,29 @@ export const InputPanel: React.FC<InputPanelProps> = ({
         <form onSubmit={handleAsciiSubmit} className="space-y-3">
           <textarea
             value={tabText}
-            onChange={(e) => setTabText(e.target.value)}
+            onChange={(e) => {
+              setTabText(e.target.value);
+              if (textSongbookEntries.length > 0) setTextSongbookEntries([]);
+            }}
             rows={9}
             spellCheck={false}
-            placeholder="Paste 6-string ASCII guitar TAB (e| B| G| D| A| E|), Chords & Lyrics, barred charts (| G | Em | C | D |), or ChordPro ([C]...[G]) — works 100% offline..."
+            placeholder="Paste 6-string ASCII guitar TAB (e| B| G| D| A| E|), Chords & Lyrics, Chord Grids (| G / / / | % | C D7 |), ChordPro ([C]...[G]), or multi-song songbooks — works 100% offline..."
             className="w-full rounded-lg border border-stone-300 bg-stone-50 p-3 font-mono text-xs leading-relaxed text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setTabText(SAMPLE_ASCII_TAB)}
+                onClick={() => {
+                  setTabText(SAMPLE_ASCII_TAB);
+                  setTextSongbookEntries([]);
+                }}
                 className="text-xs font-medium text-amber-800 hover:underline"
               >
                 Load Bluegrass Sample
               </button>
               <span className="text-[11px] text-stone-500">
-                Supports 6-string guitar TAB &amp; Chords-over-Lyrics offline
+                Supports TAB, Chords &amp; Lyrics, ChordPro, Chord Grids &amp; multi-song dumps
               </span>
             </div>
             <button
@@ -363,6 +483,59 @@ export const InputPanel: React.FC<InputPanelProps> = ({
               {isBusy ? "Transposing..." : "Transpose to Mandolin"}
             </button>
           </div>
+
+          {textSongbookEntries.length >= 2 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3.5">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-900">
+                    Songbook / Album Tracklist ({textSongbookEntries.length} songs detected)
+                  </h3>
+                  <p className="text-[11px] text-stone-600">
+                    Choose a track below to transpose individually.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTextSongbookEntries([]);
+                    setTabText("");
+                  }}
+                  className="rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                >
+                  Reset / Load Different File
+                </button>
+              </div>
+              <ul className="divide-y divide-amber-200/70 rounded-md border border-amber-200 bg-white">
+                {textSongbookEntries.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-stone-900">
+                        {entry.index + 1}. {entry.title}
+                      </span>
+                      {entry.artist && (
+                        <span className="text-stone-500">by {entry.artist}</span>
+                      )}
+                      <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-medium text-stone-700">
+                        {FORMAT_BADGE_LABELS[entry.detectedFormat]}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleTransposeTextSongEntry(entry)}
+                      className="rounded-md bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                    >
+                      Transpose Track
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </form>
       )}
 
@@ -379,7 +552,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             </span>
             <input
               type="file"
-              accept=".gp3,.gp4,.gp5,.gpx,.gp,.xml,.musicxml,.mxl,.mid,.midi,.txt,.tab"
+              accept=".gp3,.gp4,.gp5,.gpx,.gp,.xml,.musicxml,.mxl,.mid,.midi,.txt,.tab,.cho,.chordpro"
               className="hidden"
               onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
             />
@@ -455,11 +628,66 @@ export const InputPanel: React.FC<InputPanelProps> = ({
               accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff"
               className="hidden"
               onChange={(e) => {
-                setScanFiles(normalizeSelectedScanFiles(e.target.files));
-                setOmrJob(null);
+                void handleSelectScanFiles(e.target.files);
               }}
             />
           </label>
+
+          {isIndexingPdf && (
+            <div className="rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs text-stone-600">
+              Scanning PDF pages for songbook tracks...
+            </div>
+          )}
+
+          {pdfSongbookEntries.length >= 2 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3.5">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-900">
+                    Songbook / Album Tracklist ({pdfSongbookEntries.length} songs detected)
+                  </h3>
+                  <p className="text-[11px] text-stone-600">
+                    Select any song to transcribe only its page range with Gemini Vision.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleResetPdfScan}
+                  className="rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                >
+                  Reset / Load Different File
+                </button>
+              </div>
+              <ul className="divide-y divide-amber-200/70 rounded-md border border-amber-200 bg-white">
+                {pdfSongbookEntries.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-stone-900">
+                        {entry.index + 1}. {entry.title}
+                      </span>
+                      <span className="text-stone-500">
+                        Pages {entry.startPage}–{entry.endPage}
+                      </span>
+                      <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-medium text-stone-700">
+                        {FORMAT_BADGE_LABELS[entry.detectedFormat]}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy || !geminiApiKey.trim()}
+                      onClick={() => handleTransposePdfSongEntry(entry)}
+                      className="rounded-md bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                    >
+                      Transpose Track
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* Gemini Vision API Key & Model Controls */}
           <div className="grid grid-cols-1 gap-3 rounded-lg border border-stone-200 bg-stone-50 p-3.5 text-xs sm:grid-cols-12">

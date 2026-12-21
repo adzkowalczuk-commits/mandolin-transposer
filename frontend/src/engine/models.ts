@@ -1,11 +1,15 @@
 import {
   SKILL_PRESET_CONFIGS,
   type ChordVoicingTier,
+  type DetectedMusicFormat,
   type SkillPresetInfo,
+  type SongEntry,
   type TransposeConfig,
   type TuningPresetName,
   type TuningSpec,
 } from "../types/transposer";
+
+export type { DetectedMusicFormat, SongEntry };
 
 export const MANDOLIN_OPEN_MIDI: readonly [number, number, number, number] = [55, 62, 69, 76];
 export const MANDOLIN_MIN_MIDI = 55;

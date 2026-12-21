@@ -560,4 +560,59 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     expect(transposed.musicxml).toContain("<text>Wearin&apos; yesterday&apos;s</text>");
     expect(transposed.musicxml).toContain("<text>misfortunes</text>");
   });
+
+  it("includes startPage/endPage range and 8-format PVG/Dual-Staff rules in Gemini Vision request", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: "STOP",
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      title: "Songbook Track 2",
+                      tempo_bpm: 96,
+                      time_signature_num: 3,
+                      time_signature_den: 4,
+                      tuning: "standard",
+                      capo: 0,
+                      notes_source: "notation",
+                      warnings: [],
+                      measures: ["1|G|m67|Some;1||m71|where;1|C|m72|over"],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await transposePdfWithGemini({
+      file: makeFakePdfFile(128, "Songbook.pdf"),
+      apiKey: "AIzaSongbookKey",
+      model: "gemini-helium",
+      startPage: 4,
+      endPage: 6,
+      formatHint: "pvg_grand_staff",
+      config: getSkillPreset("intermediate"),
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const reqBody = JSON.parse(String(init.body));
+    const promptText: string = reqBody.contents[0].parts[1].text;
+    expect(promptText).toContain("pages 4 through 6");
+    expect(promptText).toContain("pvg_grand_staff");
+    expect(promptText).toContain("PVG 3-Staff Grand Staff");
+    expect(promptText).toContain("Dual-Staff Guitar Notation + TAB");
+
+    expect(res.transposed_score.title).toBe("Songbook Track 2");
+    expect(res.transposed_score.measures[0].time_signature).toEqual([3, 4]);
+    expect(res.musicxml).toContain("<text>Some</text>");
+  });
 });

@@ -1,3 +1,5 @@
+import type { DetectedMusicFormat, SongEntry } from "../types/transposer";
+
 export const GEMINI_MODELS = [
   "gemini-helium",
   "gemini-4-neon",
@@ -164,34 +166,53 @@ export const GEMINI_SCORE_RESPONSE_SCHEMA = {
   },
 } as const;
 
-function buildExtractionPrompt(scanHint?: string): string {
+interface PromptOptions {
+  scanHint?: string;
+  startPage?: number;
+  endPage?: number;
+  formatHint?: DetectedMusicFormat | string;
+}
+
+function buildExtractionPrompt(opts: PromptOptions = {}): string {
   const base = [
-    "You are an expert guitar sheet-music, tablature, and chord-chart optical music recognition (OMR) transcriber.",
-    "Read the ENTIRE attached PDF or image automatically in strict top-to-bottom reading order across all pages and extract the complete guitar part into the compact JSON schema.",
+    "You are an expert multi-format music sheet, tablature, and chord-chart optical music recognition (OMR) transcriber.",
+    "Read the attached PDF or image in strict top-to-bottom reading order and extract the complete guitar/melody part into the compact JSON schema.",
     "",
-    "Hybrid & Layout Rules (NEVER treat guitar TAB and Chords-over-Lyrics as mutually exclusive):",
-    "1. Read every section of the document in strict top-to-bottom order across all pages without requiring a user hint.",
-    '2. Completely IGNORE chord-diagram grids/boxes at the top or side of the page (`CHORDS`, "Chords: Guitar / Ukulele / Piano", fingering diagrams, `Tuning: EADGBE`) and IGNORE parenthetical performance notes such as `(...sus4)`, `(or Bm)`, `(modulate whole-step up)`, or `(coda riff)`.',
-    "3. Whenever a section contains 6-string guitar TAB (such as `INTRO:`, `SOLO:`, or `CODA Riff:`) or standard treble/grand staff notation, transcribe those measures using `<string>:<fret>` (or `m<midi>` for staff notation), skipping vocal melody/lyric staves when a guitar staff exists.",
-    "4. Whenever a section contains Chords-over-Lyrics or ChordPro lines (such as `VERSE 1:`, `CHORUS:`, `VERSE 2:`, `BRIDGE:`), transcribe EVERY chord measure in sequence using the 4-field format `<duration>|<chord>|R|<lyricPhrase>` (the app automatically realizes `<chord>` into guitar MIDI pitches):",
-    "   - Pace 4-chord full lyric lines across two 4/4 bars (`2` beats per chord) and 2-chord lines across one 4/4 bar (`2` beats per chord). Default `tempo_bpm` to `80` when no BPM is printed.",
-    "   - Attach each chord's aligned lyric phrase in the 4th pipe-delimited segment (`<lyricPhrase>`). For spoken/tacet no-chord beats, use `N.C.` as `<chord>` (e.g. `4|N.C.|R|Spoken intro`).",
-    "   - NEVER return an empty `measures` array when valid chord symbols appear above lyrics.",
+    "Master 8-Format Extraction Rules (NEVER treat guitar TAB and Chords-over-Lyrics as mutually exclusive):",
+    "1. PVG 3-Staff Grand Staff (Piano / Vocal / Guitar): Extract ONLY the Vocal Melody treble staff + Chord Symbols + Lyrics (`m<midi>` with `<chord>` and `<lyric>`). Explicitly IGNORE the Piano Left-Hand bass clef staff, piano right-hand accompaniment chords, and miniature guitar chord diagram boxes.",
+    "2. Dual-Staff Guitar Notation + TAB: Read pitches from the 6-string TAB staff (`<string>:<fret>`), rhythm from the stems, and lyrics underneath as ONE unified voice. NEVER duplicate notes across both the treble and TAB staves.",
+    "3. Hybrid TAB + Chords-over-Lyrics (e.g., INTRO/SOLO/CODA Riff TAB + VERSE/CHORUS Chords-over-Lyrics): Read every section sequentially from top to bottom. Transcribe TAB blocks as `<string>:<fret>` and Chords-over-Lyrics blocks as `<duration>|<chord>|R|<lyricPhrase>` (the app automatically realizes `<chord>` into guitar MIDI pitches).",
+    "4. Chord Grids & Single-Staff Lead Sheets: Expand `%` repeat-measure symbols by repeating the prior bar's chords, respect `2/4`, `3/4` (waltz), and `4/4` time signatures, and transcribe single-staff melodies as `m<midi>` with chord symbols and lyrics.",
+    "5. Chords-over-Lyrics / ChordPro pacing: Pace 4-chord full lyric lines across two 4/4 bars (`2` beats per chord) and 2-chord lines across one 4/4 bar (`2` beats per chord). Default `tempo_bpm` to `80` when no BPM is printed. For spoken/tacet no-chord beats use `N.C.` (e.g. `4|N.C.|R|Spoken intro`). NEVER return empty `measures` when valid chord symbols appear.",
+    '6. Always IGNORE chord-diagram grids/boxes at the top or side of the page (`CHORDS`, "Chords: Guitar / Ukulele / Piano", fingering diagrams, `Tuning: EADGBE`) and IGNORE parenthetical performance notes such as `(...sus4)`, `(or Bm)`, `(modulate whole-step up)`, or `(coda riff)`.',
     "",
     "Compact Measure Format Rules:",
     "1. Output `measures` as an array of compact strings (one string per measure, in chronological order starting at measure 1).",
     "2. Each measure string contains semicolon-separated beats in the format `<duration>|<chord>|<notes>` or `<duration>|<chord>|<notes>|<lyric>`:",
     "   - `<duration>`: beat length as a decimal number (`1`, `0.5`, `1.5`, `2`, `0.25`, `4`).",
     "   - `<chord>`: chord symbol on that beat (e.g. `G`, `Em7`, `C/G`, `N.C.`), or leave empty between the pipes (`||`).",
-    "   - `<notes>`: `R` for a rest OR for a chord-only beat realized from `<chord>`; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard staff notation (sounding guitar MIDI pitch, e.g. `m55,m62`).",
+    "   - `<notes>`: `R` for a rest OR for a chord-only beat realized from `<chord>`; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard staff / vocal melody notation (sounding MIDI pitch, e.g. `m55,m62`).",
     "   - `<lyric>` (optional 4th field): aligned lyric phrase sung over that beat.",
     '3. Example guitar TAB measure: "1|G|3:4,1:3;0.5||3:5,1:5;0.5||3:7,1:7;1|C|5:3,4:2,3:0,2:1;1||R"',
     '   Example with techniques: "0.5|Em|6:0,5:2,4:2;0.5||2:5h;0.5||2:7p;0.5||2:5s;2||R"',
-    '   Example standard-notation fallback: "1|G|m55,m59,m62;1||m64;2||R"',
+    '   Example PVG / single-staff melody: "1|G|m67|Some;1||m71|where;2|C|m72|over"',
     '   Example chords-over-lyrics measure: "2|G|R|See him wasted on;2|C|R|the sidewalk in his"',
     "4. Set `tuning` (`standard`, `drop_d`, `dadgad`, or `eb`), `capo` (`0..12`), `time_signature_num`, `time_signature_den`, `tempo_bpm`, `notes_source` (`tab`, `notation`, `mixed` for hybrid TAB + chords, or `chords_only`), and any `warnings`.",
   ];
-  const hint = scanHint?.trim();
+
+  if (opts.startPage !== undefined && opts.endPage !== undefined) {
+    base.push(
+      `Page Range Restriction: Transcribe ONLY pages ${opts.startPage} through ${opts.endPage} of the attached PDF. Ignore all other pages.`,
+    );
+  } else if (opts.startPage !== undefined) {
+    base.push(`Page Range Restriction: Start transcribing at page ${opts.startPage}.`);
+  }
+
+  if (opts.formatHint) {
+    base.push(`Detected Page Format Hint: ${opts.formatHint}`);
+  }
+
+  const hint = opts.scanHint?.trim();
   if (hint) {
     base.push(`User scan hint: ${hint}`);
   }
@@ -301,6 +322,9 @@ export interface ExtractWithGeminiParams {
   apiKey: string;
   model: GeminiModelId;
   scanHint?: string;
+  startPage?: number;
+  endPage?: number;
+  formatHint?: DetectedMusicFormat | string;
   signal?: AbortSignal;
 }
 
@@ -362,7 +386,12 @@ export async function extractScoreWithGemini(
                 },
               },
               {
-                text: buildExtractionPrompt(params.scanHint),
+                text: buildExtractionPrompt({
+                  scanHint: params.scanHint,
+                  startPage: params.startPage,
+                  endPage: params.endPage,
+                  formatHint: params.formatHint,
+                }),
               },
             ],
           },
@@ -471,5 +500,148 @@ export async function extractScoreWithGemini(
       "TRUNCATED_JSON",
       `Could not parse Gemini score output: ${reason} Try adding a scan hint to transcribe fewer pages at a time.`,
     );
+  }
+}
+
+const VALID_DETECTED_FORMATS = new Set<DetectedMusicFormat>([
+  "ascii_tab",
+  "chords_lyrics",
+  "chordpro",
+  "hybrid",
+  "single_staff",
+  "pvg_grand_staff",
+  "dual_staff_tab",
+  "chord_grid",
+]);
+
+const GEMINI_TOC_SCHEMA = {
+  type: "OBJECT",
+  required: ["songs"],
+  properties: {
+    songs: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["title", "startPage", "endPage", "detectedFormat"],
+        properties: {
+          title: { type: "STRING" },
+          artist: { type: "STRING", nullable: true },
+          startPage: { type: "INTEGER" },
+          endPage: { type: "INTEGER" },
+          detectedFormat: {
+            type: "STRING",
+            enum: [
+              "ascii_tab",
+              "chords_lyrics",
+              "chordpro",
+              "hybrid",
+              "single_staff",
+              "pvg_grand_staff",
+              "dual_staff_tab",
+              "chord_grid",
+            ],
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+/**
+ * Lightweight Gemini Vision fallback to index song boundaries in image-only / scanned PDFs
+ * when pdfjs-dist extracts no embedded text.
+ */
+export async function indexPdfWithGeminiToc(params: {
+  file: File;
+  apiKey: string;
+  model: GeminiModelId;
+  totalPages: number;
+  signal?: AbortSignal;
+}): Promise<SongEntry[]> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return [];
+  }
+  const apiKey = params.apiKey.trim();
+  if (!apiKey || params.file.size === 0 || params.file.size > MAX_GEMINI_FILE_BYTES) {
+    return [];
+  }
+
+  const base64Data = await fileToBase64(params.file);
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    params.model,
+  )}:generateContent`;
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    signal: params.signal,
+    body: JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { inline_data: { mime_type: "application/pdf", data: base64Data } },
+            {
+              text: [
+                `Inspect all ${params.totalPages} pages of this music PDF and list every distinct song (title, artist if shown, startPage, endPage, and detectedFormat).`,
+                "Do NOT transcribe any notes — only identify song boundaries and page ranges.",
+                "Use detectedFormat from: pvg_grand_staff, dual_staff_tab, single_staff, hybrid, chords_lyrics, chordpro, chord_grid, ascii_tab.",
+              ].join("\n"),
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: GEMINI_TOC_SCHEMA,
+        temperature: 0.1,
+        maxOutputTokens: 4096,
+        thinkingConfig: { thinkingLevel: "low" },
+      },
+    }),
+  });
+
+  if (!response.ok) return [];
+  const body = (await response.json()) as GeminiGenerateContentResponse;
+  const rawText =
+    body?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("").trim() ?? "";
+  if (!rawText) return [];
+
+  try {
+    const parsed = JSON.parse(rawText) as {
+      songs?: {
+        title?: string;
+        artist?: string | null;
+        startPage?: number;
+        endPage?: number;
+        detectedFormat?: string;
+      }[];
+    };
+    if (!Array.isArray(parsed.songs) || parsed.songs.length === 0) return [];
+
+    return parsed.songs.map((s, idx): SongEntry => {
+      const sp = Math.max(1, Math.min(params.totalPages, Math.round(Number(s.startPage) || 1)));
+      const ep = Math.max(sp, Math.min(params.totalPages, Math.round(Number(s.endPage) || sp)));
+      const fmt =
+        typeof s.detectedFormat === "string" &&
+        VALID_DETECTED_FORMATS.has(s.detectedFormat as DetectedMusicFormat)
+          ? (s.detectedFormat as DetectedMusicFormat)
+          : "single_staff";
+      return {
+        id: `pdf-song-${idx + 1}`,
+        index: idx,
+        title: (s.title || `Song ${idx + 1}`).trim(),
+        artist: s.artist ? s.artist.trim() : null,
+        startPage: sp,
+        endPage: ep,
+        rawTextSlice: null,
+        detectedFormat: fmt,
+      };
+    });
+  } catch {
+    return [];
   }
 }

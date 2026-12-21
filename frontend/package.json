@@ -13,6 +13,7 @@
   "dependencies": {
     "@coderline/alphatab": "^1.8.0",
     "@tonejs/midi": "^2.0.28",
+    "pdfjs-dist": "^5.6.205",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

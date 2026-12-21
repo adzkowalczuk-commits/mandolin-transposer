@@ -7,7 +7,7 @@ import { overridePlacement, transposeScore } from "../engine/pipeline";
 import { exportAsciiMandolin } from "../exporters/asciiMando";
 import { exportMusicxmlMandolin } from "../exporters/musicxmlMando";
 import { inspectAlphaTabBytes, parseAlphaTabBytes } from "../parsers/alphaTabParser";
-import { parseHybridTextWithWarnings } from "../parsers/chordSheetParser";
+import { parseUnifiedText } from "../parsers/unifiedTextParser";
 import {
   extractGeminiWarnings,
   parseGeminiScoreJson,
@@ -18,6 +18,7 @@ import {
   type GeminiModelId,
 } from "./geminiVisionClient";
 import type {
+  DetectedMusicFormat,
   EventOverride,
   InspectResponse,
   Measure,
@@ -32,7 +33,7 @@ import type {
 
 const ALPHATAB_EXTS = new Set(["gp3", "gp4", "gp5", "gpx", "gp", "xml", "musicxml", "mxl"]);
 const MIDI_EXTS = new Set(["mid", "midi"]);
-const ASCII_EXTS = new Set(["txt", "tab"]);
+const ASCII_EXTS = new Set(["txt", "tab", "cho", "chopro", "chordpro"]);
 
 function getExtension(filename: string): string {
   return filename.split(".").pop()?.toLowerCase() ?? "";
@@ -86,7 +87,7 @@ export function transposeAsciiLocal(params: {
     ? resolveTuningPreset(params.tuningPreset, params.capo ?? 0)
     : null;
 
-  const { score, warnings } = parseHybridTextWithWarnings(params.tabText, {
+  const { score, warnings } = parseUnifiedText(params.tabText, {
     title: params.title,
     artist: params.artist,
     tuning,
@@ -108,10 +109,10 @@ export async function inspectFileLocal(file: File): Promise<InspectResponse> {
   }
   if (ASCII_EXTS.has(ext)) {
     const text = new TextDecoder().decode(bytes);
-    const { score, format } = parseHybridTextWithWarnings(text);
+    const { score, detectedFormat } = parseUnifiedText(text);
     return {
       filename: file.name,
-      format,
+      format: detectedFormat,
       title: score.title,
       artist: score.artist,
       tracks: [
@@ -129,7 +130,7 @@ export async function inspectFileLocal(file: File): Promise<InspectResponse> {
   }
 
   throw new TranspositionError(
-    `Unsupported file extension '.${ext}'. Supported: .gp3-.gp, .musicxml, .xml, .mxl, .mid, .midi, .txt, .tab.`,
+    `Unsupported file extension '.${ext}'. Supported: .gp3-.gp, .musicxml, .xml, .mxl, .mid, .midi, .txt, .tab, .cho.`,
   );
 }
 
@@ -159,7 +160,7 @@ export async function transposeFileLocal(params: {
     });
   } else if (ASCII_EXTS.has(ext)) {
     const text = new TextDecoder().decode(bytes);
-    const parsed = parseHybridTextWithWarnings(text, {
+    const parsed = parseUnifiedText(text, {
       tuning: tuningOverride,
       tuningPreset: params.tuningPreset ?? null,
       capo: params.capo ?? null,
@@ -189,6 +190,9 @@ export async function transposePdfWithGemini(params: {
   apiKey: string;
   model: GeminiModelId;
   scanHint?: string;
+  startPage?: number;
+  endPage?: number;
+  formatHint?: DetectedMusicFormat | string;
   config: TransposeConfig;
   signal?: AbortSignal;
 }): Promise<TransposeResponse> {
@@ -197,6 +201,9 @@ export async function transposePdfWithGemini(params: {
     apiKey: params.apiKey,
     model: params.model,
     scanHint: params.scanHint,
+    startPage: params.startPage,
+    endPage: params.endPage,
+    formatHint: params.formatHint,
     config: params.config,
     signal: params.signal,
   });
@@ -207,6 +214,9 @@ export async function transposeBatchWithGemini(params: {
   apiKey: string;
   model: GeminiModelId;
   scanHint?: string;
+  startPage?: number;
+  endPage?: number;
+  formatHint?: DetectedMusicFormat | string;
   config: TransposeConfig;
   signal?: AbortSignal;
   onProgress?: (pageIndex: number, totalPages: number, filename: string) => void;
@@ -245,6 +255,9 @@ export async function transposeBatchWithGemini(params: {
       apiKey: params.apiKey,
       model: params.model,
       scanHint: combinedHint || undefined,
+      startPage: totalPages === 1 ? params.startPage : undefined,
+      endPage: totalPages === 1 ? params.endPage : undefined,
+      formatHint: params.formatHint,
       signal: params.signal,
     });
 
