@@ -457,7 +457,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             rows={9}
             spellCheck={false}
             placeholder="Paste 6-string ASCII guitar TAB (e| B| G| D| A| E|), Chords & Lyrics, Chord Grids (| G / / / | % | C D7 |), ChordPro ([C]...[G]), or multi-song songbooks — works 100% offline..."
-            className="w-full rounded-lg border border-stone-300 bg-stone-50 p-3 font-mono text-xs leading-relaxed text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
+            className="min-h-0 max-h-[36vh] w-full overflow-y-auto overscroll-contain rounded-lg border border-stone-300 bg-stone-50 p-3 font-mono text-xs leading-relaxed text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3">
@@ -506,7 +506,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
                   Reset / Load Different File
                 </button>
               </div>
-              <ul className="divide-y divide-amber-200/70 rounded-md border border-amber-200 bg-white">
+              <ul className="min-h-0 max-h-[42vh] divide-y divide-amber-200/70 overflow-y-auto overscroll-contain rounded-md border border-amber-200 bg-white">
                 {textSongbookEntries.map((entry) => (
                   <li
                     key={entry.id}
@@ -658,7 +658,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
                   Reset / Load Different File
                 </button>
               </div>
-              <ul className="divide-y divide-amber-200/70 rounded-md border border-amber-200 bg-white">
+              <ul className="min-h-0 max-h-[42vh] divide-y divide-amber-200/70 overflow-y-auto overscroll-contain rounded-md border border-amber-200 bg-white">
                 {pdfSongbookEntries.map((entry) => (
                   <li
                     key={entry.id}

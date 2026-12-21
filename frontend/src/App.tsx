@@ -163,7 +163,7 @@ export const App: React.FC = () => {
       </header>
 
       <main className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-12">
-        <div className="space-y-6 lg:col-span-8 xl:col-span-9">
+        <div className="min-h-0 space-y-6 lg:col-span-8 xl:col-span-9">
           <InputPanel
             config={config}
             isBusy={isBusy}
@@ -191,8 +191,8 @@ export const App: React.FC = () => {
           />
         </div>
 
-        <div className="lg:col-span-4 xl:col-span-3">
-          <div className="sticky top-6">
+        <div className="min-h-0 lg:col-span-4 xl:col-span-3">
+          <div className="sticky top-6 max-h-[calc(100vh-3rem)] overflow-y-auto overscroll-contain">
             <ConfigSidebar
               config={config}
               presets={presets}

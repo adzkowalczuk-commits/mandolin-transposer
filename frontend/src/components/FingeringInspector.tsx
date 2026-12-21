@@ -85,40 +85,42 @@ export const FingeringInspector: React.FC<FingeringInspectorProps> = ({
         </div>
       </div>
 
-      <pre className="overflow-x-auto rounded-lg border border-stone-200 bg-stone-950 p-4 font-mono text-xs leading-relaxed text-amber-100">
-        {asciiTab}
-      </pre>
+      <div className="min-h-0 max-h-[38vh] space-y-4 overflow-y-auto overscroll-contain pr-1">
+        <pre className="overflow-x-auto rounded-lg border border-stone-200 bg-stone-950 p-4 font-mono text-xs leading-relaxed text-amber-100">
+          {asciiTab}
+        </pre>
 
-      <div className="no-print mt-4 space-y-2">
-        <p className="text-xs font-semibold uppercase tracking-wide text-stone-600">
-          Click an Event to Override Fingering
-        </p>
-        <div className="flex flex-wrap gap-1.5">
-          {score.measures.map((m, mIdx) =>
-            m.events.map((ev, eIdx) => {
-              if (ev.placements.length === 0) return null;
-              const isSelected =
-                selectedLoc?.measureIdx === mIdx && selectedLoc?.eventIdx === eIdx;
-              const summary = ev.placements
-                .map((p) => `${["", "E", "A", "D", "G"][p.course]}${p.fret}`)
-                .join(" ");
-              return (
-                <button
-                  key={`${m.number}-${eIdx}`}
-                  type="button"
-                  onClick={() => openEditor(mIdx, eIdx, ev)}
-                  className={`rounded-md border px-2 py-1 font-mono text-[11px] transition ${
-                    isSelected
-                      ? "border-amber-700 bg-amber-100 text-amber-950"
-                      : "border-stone-200 bg-stone-50 text-stone-700 hover:border-amber-400 hover:bg-amber-50"
-                  }`}
-                >
-                  M{m.number}.{eIdx + 1}
-                  {ev.chord_symbol ? ` [${ev.chord_symbol}]` : ""}: {summary}
-                </button>
-              );
-            }),
-          )}
+        <div className="no-print space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-stone-600">
+            Click an Event to Override Fingering
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {score.measures.map((m, mIdx) =>
+              m.events.map((ev, eIdx) => {
+                if (ev.placements.length === 0) return null;
+                const isSelected =
+                  selectedLoc?.measureIdx === mIdx && selectedLoc?.eventIdx === eIdx;
+                const summary = ev.placements
+                  .map((p) => `${["", "E", "A", "D", "G"][p.course]}${p.fret}`)
+                  .join(" ");
+                return (
+                  <button
+                    key={`${m.number}-${eIdx}`}
+                    type="button"
+                    onClick={() => openEditor(mIdx, eIdx, ev)}
+                    className={`rounded-md border px-2 py-1 font-mono text-[11px] transition ${
+                      isSelected
+                        ? "border-amber-700 bg-amber-100 text-amber-950"
+                        : "border-stone-200 bg-stone-50 text-stone-700 hover:border-amber-400 hover:bg-amber-50"
+                    }`}
+                  >
+                    M{m.number}.{eIdx + 1}
+                    {ev.chord_symbol ? ` [${ev.chord_symbol}]` : ""}: {summary}
+                  </button>
+                );
+              }),
+            )}
+          </div>
         </div>
       </div>
 

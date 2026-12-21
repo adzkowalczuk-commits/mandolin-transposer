@@ -6,8 +6,10 @@ interface AlphaTabViewerProps {
 }
 
 export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
+  const lastWidthRef = useRef<number>(0);
 
   const [isReady, setIsReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -17,7 +19,8 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    const scrollEl = scrollContainerRef.current;
+    if (!el || !scrollEl) return;
 
     const baseUrl = import.meta.env.BASE_URL || "/";
     const settings = new alphaTab.Settings();
@@ -25,6 +28,10 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
     settings.player.enablePlayer = true;
     settings.player.soundFont = `${baseUrl}soundfont/sonivox.sf2`;
     settings.player.enableCursor = true;
+    settings.player.scrollElement = scrollEl;
+    settings.player.scrollMode = alphaTab.ScrollMode.Continuous;
+    settings.player.scrollOffsetY = -24;
+    settings.player.nativeBrowserSmoothScroll = true;
     settings.display.layoutMode = alphaTab.LayoutMode.Page;
 
     const api = new alphaTab.AlphaTabApi(el, settings);
@@ -35,9 +42,43 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
       setIsPlaying(args.state === alphaTab.synth.PlayerState.Playing);
     });
 
+    // Debounced ResizeObserver to keep staves fitted to 100% of container width
+    let resizeTimer: number | null = null;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const width = entry.contentRect.width;
+        if (width <= 0) return;
+        if (Math.abs(width - lastWidthRef.current) < 2) return;
+        lastWidthRef.current = width;
+
+        if (resizeTimer !== null) {
+          window.clearTimeout(resizeTimer);
+        }
+        resizeTimer = window.setTimeout(() => {
+          resizeTimer = null;
+          try {
+            if (apiRef.current && apiRef.current.score) {
+              apiRef.current.render();
+            }
+          } catch {
+            // Ignore transient render errors during layout transitions
+          }
+        }, 120);
+      });
+      observer.observe(scrollEl);
+    }
+
     return () => {
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      observer?.disconnect();
       api.destroy();
       apiRef.current = null;
+      lastWidthRef.current = 0;
       setIsReady(false);
       setIsPlaying(false);
     };
@@ -96,6 +137,10 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
     }
 
     api.updateSettings();
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+      lastWidthRef.current = scrollContainerRef.current.clientWidth;
+    }
     const bytes = new TextEncoder().encode(musicxml);
     api.load(bytes);
   }, [musicxml]);
@@ -106,6 +151,14 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
 
   const handleStop = () => {
     apiRef.current?.stop();
+  };
+
+  const handleJumpToPlayhead = () => {
+    try {
+      apiRef.current?.scrollToCursor();
+    } catch {
+      // Ignore if cursor is not active yet
+    }
   };
 
   const toggleLoop = () => {
@@ -197,6 +250,15 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
               <option value={1.25}>125%</option>
             </select>
           </label>
+          <button
+            type="button"
+            disabled={!musicxml || !isReady}
+            onClick={handleJumpToPlayhead}
+            title="Scroll score viewport back to the active playback cursor"
+            className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-100 disabled:opacity-40"
+          >
+            Jump to Playhead
+          </button>
         </div>
       </div>
 
@@ -207,9 +269,13 @@ export const AlphaTabViewer: React.FC<AlphaTabViewerProps> = ({ musicxml }) => {
       )}
 
       <div
-        ref={containerRef}
-        className={`overflow-x-auto ${musicxml ? "min-h-[220px]" : "hidden"}`}
-      />
+        ref={scrollContainerRef}
+        className={`relative w-full overflow-y-auto overflow-x-hidden overscroll-contain rounded-lg border border-stone-100 bg-white ${
+          musicxml ? "max-h-[68vh] min-h-[340px]" : "hidden"
+        }`}
+      >
+        <div ref={containerRef} className="w-full" />
+      </div>
     </section>
   );
 };
