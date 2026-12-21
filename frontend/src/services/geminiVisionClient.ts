@@ -170,7 +170,15 @@ interface PromptOptions {
   scanHint?: string;
   startPage?: number;
   endPage?: number;
+  totalPages?: number;
   formatHint?: DetectedMusicFormat | string;
+  priorChunkContext?: {
+    tempo_bpm?: number | null;
+    time_signature_num?: number;
+    time_signature_den?: number;
+    tuning?: string;
+    capo?: number;
+  };
 }
 
 function buildExtractionPrompt(opts: PromptOptions = {}): string {
@@ -182,30 +190,48 @@ function buildExtractionPrompt(opts: PromptOptions = {}): string {
     "1. PVG 3-Staff Grand Staff (Piano / Vocal / Guitar): Extract ONLY the Vocal Melody treble staff + Chord Symbols + Lyrics (`m<midi>` with `<chord>` and `<lyric>`). Explicitly IGNORE the Piano Left-Hand bass clef staff, piano right-hand accompaniment chords, and miniature guitar chord diagram boxes.",
     "2. Dual-Staff Guitar Notation + TAB: Read pitches from the 6-string TAB staff (`<string>:<fret>`), rhythm from the stems, and lyrics underneath as ONE unified voice. NEVER duplicate notes across both the treble and TAB staves.",
     "3. Hybrid TAB + Chords-over-Lyrics (e.g., INTRO/SOLO/CODA Riff TAB + VERSE/CHORUS Chords-over-Lyrics): Read every section sequentially from top to bottom. Transcribe TAB blocks as `<string>:<fret>` and Chords-over-Lyrics blocks as `<duration>|<chord>|R|<lyricPhrase>` (the app automatically realizes `<chord>` into guitar MIDI pitches).",
-    "4. Chord Grids & Single-Staff Lead Sheets: Expand `%` repeat-measure symbols by repeating the prior bar's chords, respect `2/4`, `3/4` (waltz), and `4/4` time signatures, and transcribe single-staff melodies as `m<midi>` with chord symbols and lyrics.",
+    "4. Chord Grids & Single-Staff Lead Sheets: Expand `%` repeat-measure symbols by repeating the prior bar's chords, respect `2/4`, `3/4` (waltz), `4/4`, and `6/8` time signatures, preserve pickup (anacrusis) bars, and transcribe single-staff melodies as `m<midi>` with chord symbols and lyrics.",
     "5. Chords-over-Lyrics / ChordPro pacing: Pace 4-chord full lyric lines across two 4/4 bars (`2` beats per chord) and 2-chord lines across one 4/4 bar (`2` beats per chord). Default `tempo_bpm` to `80` when no BPM is printed. For spoken/tacet no-chord beats use `N.C.` (e.g. `4|N.C.|R|Spoken intro`). NEVER return empty `measures` when valid chord symbols appear.",
     '6. Always IGNORE chord-diagram grids/boxes at the top or side of the page (`CHORDS`, "Chords: Guitar / Ukulele / Piano", fingering diagrams, `Tuning: EADGBE`) and IGNORE parenthetical performance notes such as `(...sus4)`, `(or Bm)`, `(modulate whole-step up)`, or `(coda riff)`.',
     "",
-    "Compact Measure Format Rules:",
+    "Universal 4-Slot Beat Contract (`<duration>|<chord>|<notes>|<lyric>`):",
     "1. Output `measures` as an array of compact strings (one string per measure, in chronological order starting at measure 1).",
-    "2. Each measure string contains semicolon-separated beats in the format `<duration>|<chord>|<notes>` or `<duration>|<chord>|<notes>|<lyric>`:",
+    "2. EVERY beat—including 6-string TAB, standard notation, chord-only beats, muted `X` chucks, and rests—MUST use the 4-slot format `<duration>|<chord>|<notes>|<lyric>` separated by semicolons (`;`):",
     "   - `<duration>`: beat length as a decimal number (`1`, `0.5`, `1.5`, `2`, `0.25`, `4`).",
-    "   - `<chord>`: chord symbol on that beat (e.g. `G`, `Em7`, `C/G`, `N.C.`), or leave empty between the pipes (`||`).",
-    "   - `<notes>`: `R` for a rest OR for a chord-only beat realized from `<chord>`; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard staff / vocal melody notation (sounding MIDI pitch, e.g. `m55,m62`).",
-    "   - `<lyric>` (optional 4th field): aligned lyric phrase sung over that beat.",
-    '3. Example guitar TAB measure: "1|G|3:4,1:3;0.5||3:5,1:5;0.5||3:7,1:7;1|C|5:3,4:2,3:0,2:1;1||R"',
-    '   Example with techniques: "0.5|Em|6:0,5:2,4:2;0.5||2:5h;0.5||2:7p;0.5||2:5s;2||R"',
+    "   - `<chord>`: chord symbol on that beat (e.g. `G`, `E5`, `Em7`, `C/G`, `N.C.`), or empty between pipes (`||`).",
+    "   - `<notes>`: `R` for a rest OR for a chord-only beat realized from `<chord>`; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; use `<string>:X` for muted dead-note rhythmic chucks like `6:X,5:X,4:X`; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard staff / vocal melody notation (sounding MIDI pitch, e.g. `m55,m62`).",
+    "   - `<lyric>`: attach ANY word or hyphenated syllable printed beneath that TAB stem or staff note (such as `Is`, `it`, `my`, `i-`, `ma-`, `gi-`, `na-`, `tion`) into this 4th slot; leave empty if no lyric sits under that beat.",
+    "   - If a measure changes time signature mid-song (e.g. `3/4` -> `4/4` or `6/8`), prefix that measure string with `ts:<num>/<den>;` (e.g. `ts:4/4;1|G|6:3|...`).",
+    '3. Example 6-string TAB with syllable lyrics: "0.5|E5|6:0,5:2|Is;0.5||6:0,5:2|it;0.5||6:0,5:2|my;0.5||6:X,5:X,4:X|"',
+    '   Example with techniques: "0.5|Em|6:0,5:2,4:2|;0.5||2:5h|;0.5||2:7p|;0.5||2:5s|;2||R|"',
     '   Example PVG / single-staff melody: "1|G|m67|Some;1||m71|where;2|C|m72|over"',
     '   Example chords-over-lyrics measure: "2|G|R|See him wasted on;2|C|R|the sidewalk in his"',
     "4. Set `tuning` (`standard`, `drop_d`, `dadgad`, or `eb`), `capo` (`0..12`), `time_signature_num`, `time_signature_den`, `tempo_bpm`, `notes_source` (`tab`, `notation`, `mixed` for hybrid TAB + chords, or `chords_only`), and any `warnings`.",
   ];
 
   if (opts.startPage !== undefined && opts.endPage !== undefined) {
+    const ofTotal = opts.totalPages ? ` of ${opts.totalPages}` : "";
     base.push(
-      `Page Range Restriction: Transcribe ONLY pages ${opts.startPage} through ${opts.endPage} of the attached PDF. Ignore all other pages.`,
+      `Page Range Restriction: Transcribe ONLY Pages ${opts.startPage}–${opts.endPage}${ofTotal} of the attached PDF. Ignore all other pages.`,
     );
   } else if (opts.startPage !== undefined) {
     base.push(`Page Range Restriction: Start transcribing at page ${opts.startPage}.`);
+  }
+
+  if (opts.priorChunkContext) {
+    const ctx = opts.priorChunkContext;
+    const parts: string[] = [];
+    if (ctx.tempo_bpm) parts.push(`tempo_bpm=${ctx.tempo_bpm}`);
+    if (ctx.time_signature_num && ctx.time_signature_den) {
+      parts.push(`time_signature=${ctx.time_signature_num}/${ctx.time_signature_den}`);
+    }
+    if (ctx.tuning) parts.push(`tuning=${ctx.tuning}`);
+    if (typeof ctx.capo === "number") parts.push(`capo=${ctx.capo}`);
+    if (parts.length > 0) {
+      base.push(
+        `Continuity from prior pages (${parts.join(", ")}): Keep locked to this groove unless an explicit meter/tempo change is printed.`,
+      );
+    }
   }
 
   if (opts.formatHint) {
@@ -324,7 +350,9 @@ export interface ExtractWithGeminiParams {
   scanHint?: string;
   startPage?: number;
   endPage?: number;
+  totalPages?: number;
   formatHint?: DetectedMusicFormat | string;
+  priorChunkContext?: PromptOptions["priorChunkContext"];
   signal?: AbortSignal;
 }
 
@@ -390,7 +418,9 @@ export async function extractScoreWithGemini(
                   scanHint: params.scanHint,
                   startPage: params.startPage,
                   endPage: params.endPage,
+                  totalPages: params.totalPages,
                   formatHint: params.formatHint,
+                  priorChunkContext: params.priorChunkContext,
                 }),
               },
             ],
@@ -501,6 +531,94 @@ export async function extractScoreWithGemini(
       `Could not parse Gemini score output: ${reason} Try adding a scan hint to transcribe fewer pages at a time.`,
     );
   }
+}
+
+export interface TranscribeWithGeminiParams extends ExtractWithGeminiParams {
+  onChunkProgress?: (chunkStart: number, chunkEnd: number, totalEnd: number) => void;
+}
+
+/**
+ * High-level Gemini Vision transcription helper.
+ * Whenever a PDF page range spans more than 2 pages (endPage - startPage + 1 > 2),
+ * automatically splits into sequential 2-page chunks passing prior tempo/meter/tuning
+ * context, concatenating measures continuously and merging warnings.
+ */
+export async function transcribeWithGemini(
+  params: TranscribeWithGeminiParams,
+): Promise<unknown> {
+  const effectiveStart = params.startPage;
+  const effectiveEnd = params.endPage;
+
+  if (
+    effectiveStart === undefined ||
+    effectiveEnd === undefined ||
+    effectiveEnd - effectiveStart + 1 <= 2
+  ) {
+    return extractScoreWithGemini(params);
+  }
+
+  const totalRangePages = effectiveEnd - effectiveStart + 1;
+  const combinedMeasures: unknown[] = [];
+  const combinedWarnings: string[] = [];
+  let baseObj: Record<string, unknown> | null = null;
+  let priorChunkContext: PromptOptions["priorChunkContext"];
+
+  for (let p = effectiveStart; p <= effectiveEnd; p += 2) {
+    const chunkEnd = Math.min(p + 1, effectiveEnd);
+    params.onChunkProgress?.(p, chunkEnd, effectiveEnd);
+
+    const chunkRaw = await extractScoreWithGemini({
+      ...params,
+      startPage: p,
+      endPage: chunkEnd,
+      totalPages: params.totalPages ?? effectiveEnd,
+      priorChunkContext,
+    });
+
+    if (chunkRaw && typeof chunkRaw === "object") {
+      const obj = chunkRaw as Record<string, unknown>;
+      if (!baseObj) {
+        baseObj = { ...obj };
+      }
+      if (Array.isArray(obj.measures)) {
+        combinedMeasures.push(...obj.measures);
+      }
+      if (Array.isArray(obj.warnings)) {
+        for (const w of obj.warnings) {
+          if (typeof w === "string" && w.trim()) {
+            combinedWarnings.push(`Pages ${p}–${chunkEnd}: ${w.trim()}`);
+          }
+        }
+      }
+      const prevCtx: NonNullable<PromptOptions["priorChunkContext"]> = priorChunkContext ?? {};
+      priorChunkContext = {
+        tempo_bpm: typeof obj.tempo_bpm === "number" ? obj.tempo_bpm : prevCtx.tempo_bpm,
+        time_signature_num:
+          typeof obj.time_signature_num === "number"
+            ? obj.time_signature_num
+            : prevCtx.time_signature_num,
+        time_signature_den:
+          typeof obj.time_signature_den === "number"
+            ? obj.time_signature_den
+            : prevCtx.time_signature_den,
+        tuning: typeof obj.tuning === "string" ? obj.tuning : prevCtx.tuning,
+        capo: typeof obj.capo === "number" ? obj.capo : prevCtx.capo,
+      };
+    }
+  }
+
+  if (!baseObj) {
+    throw new GeminiVisionError(
+      "TRUNCATED_JSON",
+      `Failed to transcribe ${totalRangePages}-page PDF across 2-page chunks.`,
+    );
+  }
+
+  return {
+    ...baseObj,
+    warnings: combinedWarnings,
+    measures: combinedMeasures,
+  };
 }
 
 const VALID_DETECTED_FORMATS = new Set<DetectedMusicFormat>([

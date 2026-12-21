@@ -32,7 +32,9 @@ const COMPACT_TECH_MAP: Record<string, TechniqueType> = {
 };
 
 const COMPACT_TAB_NOTE_RE = /^([1-6]):(\d{1,2})([hpsb])?$/i;
+const COMPACT_MUTED_TAB_RE = /^([1-6]):x$/i;
 const COMPACT_MIDI_NOTE_RE = /^m(\d{1,3})([hpsb])?$/i;
+const COMPACT_TS_PREFIX_RE = /^ts\s*:\s*(\d{1,2})\s*\/\s*(\d{1,2})$/i;
 const NO_CHORD_RE = /^(?:tacet|n\.?c\.?|no\s+chord)$/i;
 
 export class GeminiScoreParseError extends TranspositionError {
@@ -105,10 +107,11 @@ function parseCompactMeasureString(
   timeSig: [number, number],
   tempoBpm: number | null,
   sourceTuning: TuningSpec,
-): { measure: Measure; soundedNotes: number } {
+): { measure: Measure; soundedNotes: number; effectiveTimeSig: [number, number] } {
   const events: ChordEvent[] = [];
   let offsetBeats = 0;
   let soundedNotes = 0;
+  let effectiveTimeSig: [number, number] = timeSig;
 
   const beatTokens = measureStr
     .split(";")
@@ -116,6 +119,12 @@ function parseCompactMeasureString(
     .filter((s) => s.length > 0);
 
   for (const beatToken of beatTokens) {
+    const tsMatch = COMPACT_TS_PREFIX_RE.exec(beatToken);
+    if (tsMatch) {
+      effectiveTimeSig = sanitizeTimeSignature(tsMatch[1], tsMatch[2]);
+      continue;
+    }
+
     const parts = beatToken.split("|");
     if (parts.length < 3) continue;
 
@@ -175,6 +184,11 @@ function parseCompactMeasureString(
 
     const parsedNotes: NoteEvent[] = [];
     for (const item of noteItems) {
+      if (COMPACT_MUTED_TAB_RE.test(item)) {
+        // Rhythmic muted dead-note (e.g. 6:X): skip pitch but keep the beat's exact duration
+        continue;
+      }
+
       const tabMatch = COMPACT_TAB_NOTE_RE.exec(item);
       if (tabMatch) {
         const strNum = Number(tabMatch[1]);
@@ -242,11 +256,12 @@ function parseCompactMeasureString(
   return {
     measure: {
       number: measureNumber,
-      time_signature: timeSig,
+      time_signature: effectiveTimeSig,
       tempo_bpm: tempoBpm,
       events,
     },
     soundedNotes,
+    effectiveTimeSig,
   };
 }
 
@@ -432,27 +447,30 @@ export function parseGeminiScoreJson(
 
   const measures: Measure[] = [];
   let totalSoundedNotes = 0;
+  let activeTimeSig: [number, number] = defaultTimeSig;
 
   data.measures.forEach((rawMeasure, idx) => {
     const measureTempo = idx === 0 ? tempoBpm : null;
     if (typeof rawMeasure === "string") {
-      const { measure, soundedNotes } = parseCompactMeasureString(
+      const { measure, soundedNotes, effectiveTimeSig } = parseCompactMeasureString(
         rawMeasure,
         idx + 1,
-        defaultTimeSig,
+        activeTimeSig,
         measureTempo,
         sourceTuning,
       );
+      activeTimeSig = effectiveTimeSig;
       measures.push(measure);
       totalSoundedNotes += soundedNotes;
     } else if (rawMeasure && typeof rawMeasure === "object") {
       const { measure, soundedNotes } = parseLegacyMeasureObject(
         rawMeasure,
         idx + 1,
-        defaultTimeSig,
+        activeTimeSig,
         measureTempo,
         sourceTuning,
       );
+      activeTimeSig = measure.time_signature;
       measures.push(measure);
       totalSoundedNotes += soundedNotes;
     }

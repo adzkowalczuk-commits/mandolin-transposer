@@ -630,4 +630,25 @@ Time: 3/4
       ["D7", 2],
     ]);
   });
+
+  it("preserves rhythmic X dead-notes in ASCII guitar TAB without shrinking bar duration", () => {
+    const tabWithChucks = `e|3---x---3---x---|
+B|0---x---0---x---|
+G|0---x---0---x---|
+D|0---x---0---x---|
+A|2---x---2---x---|
+E|3---x---3---x---|
+`;
+    const score = parseAsciiGuitarTab(tabWithChucks);
+    expect(score.measures).toHaveLength(1);
+    const events = score.measures[0].events;
+    expect(events).toHaveLength(4);
+    expect(events[0].is_rest).toBe(false);
+    expect(events[1].is_rest).toBe(true);
+    expect(events[1].notes).toEqual([]);
+    expect(events[2].is_rest).toBe(false);
+    expect(events[3].is_rest).toBe(true);
+    const totalBeats = events.reduce((sum, e) => sum + e.duration_beats, 0);
+    expect(totalBeats).toBeCloseTo(4.0, 2);
+  });
 });

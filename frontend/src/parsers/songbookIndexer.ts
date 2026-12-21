@@ -273,8 +273,10 @@ export interface IndexPdfSongbookOptions {
  */
 export async function indexPdfSongbook(
   pdfFile: File,
-  options: IndexPdfSongbookOptions = {},
+  optionsOrApiKey: IndexPdfSongbookOptions | string = {},
 ): Promise<SongEntry[]> {
+  const options: IndexPdfSongbookOptions =
+    typeof optionsOrApiKey === "string" ? { apiKey: optionsOrApiKey } : optionsOrApiKey;
   const defaultTitle = pdfFile.name.replace(/\.[^.]+$/, "") || "Scanned Guitar Score";
 
   let numPages = 1;
@@ -379,8 +381,8 @@ export async function indexPdfSongbook(
 
   const totalExtractedChars = pageTexts.reduce((s, t) => s + t.trim().length, 0);
 
-  // 2. Image-only / scanned PDF fallback: lightweight Gemini Vision TOC index when >= 2 pages
-  if (totalExtractedChars < 40 && numPages >= 2 && options.apiKey?.trim()) {
+  // 2. Image-only / scanned PDF fallback: lightweight Gemini Vision TOC index when embedded text is near-empty
+  if (totalExtractedChars < 40 && options.apiKey?.trim()) {
     const geminiToc = await indexPdfWithGeminiToc({
       file: pdfFile,
       apiKey: options.apiKey,

@@ -38,6 +38,7 @@ interface ParsedToken {
   endCol: number;
   fret: number;
   technique: TechniqueType | null;
+  isMuted?: boolean;
 }
 
 function detectTuningFromLabels(labels: string[], capo = 0): TuningSpec {
@@ -78,6 +79,19 @@ function extractStringTokens(segment: string): ParsedToken[] {
         technique = "bend";
       }
       tokens.push({ startCol: start, endCol: idx, fret, technique });
+      continue;
+    }
+
+    if (ch === "x" || ch === "X") {
+      tokens.push({
+        startCol: idx,
+        endCol: idx + 1,
+        fret: -1,
+        technique: "mute",
+        isMuted: true,
+      });
+      pendingTechnique = null;
+      idx += 1;
       continue;
     }
 
@@ -292,7 +306,22 @@ export function parseAsciiGuitarTab(
         const startBeat = offsets[i];
         const endBeat = i + 1 < nEvents ? offsets[i + 1] : measureBeats;
         const duration = Math.max(0.25, Math.round((endBeat - startBeat) * 1000) / 1000);
-        const notes: NoteEvent[] = eventsByCol.get(col)!.map(([string1Based, tok]) => ({
+        const pitchedTokens = eventsByCol
+          .get(col)!
+          .filter(([, tok]) => !tok.isMuted && tok.fret >= 0);
+
+        if (pitchedTokens.length === 0) {
+          // All-X muted rhythmic chuck: preserve exact beat duration as a rest/percussive beat
+          return {
+            offset_beats: startBeat,
+            duration_beats: duration,
+            notes: [],
+            is_rest: true,
+            chord_symbol: chordByCol.get(col) ?? null,
+          };
+        }
+
+        const notes: NoteEvent[] = pitchedTokens.map(([string1Based, tok]) => ({
           midi_pitch: fretToMidi(effectiveTuning, string1Based, tok.fret),
           duration_beats: duration,
           source_string: string1Based,

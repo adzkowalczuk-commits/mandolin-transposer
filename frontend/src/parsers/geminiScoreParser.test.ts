@@ -5,6 +5,7 @@ import {
   GeminiVisionError,
   MAX_GEMINI_FILE_BYTES,
   recoverTruncatedGeminiJson,
+  transcribeWithGemini,
 } from "../services/geminiVisionClient";
 import {
   transposeBatchWithGemini,
@@ -562,7 +563,7 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
   });
 
   it("includes startPage/endPage range and 8-format PVG/Dual-Staff rules in Gemini Vision request", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
+    const fetchMock = vi.fn().mockImplementation(async () =>
       new Response(
         JSON.stringify({
           candidates: [
@@ -606,7 +607,7 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const reqBody = JSON.parse(String(init.body));
     const promptText: string = reqBody.contents[0].parts[1].text;
-    expect(promptText).toContain("pages 4 through 6");
+    expect(promptText).toContain("Pages 4–5 of 6");
     expect(promptText).toContain("pvg_grand_staff");
     expect(promptText).toContain("PVG 3-Staff Grand Staff");
     expect(promptText).toContain("Dual-Staff Guitar Notation + TAB");
@@ -614,5 +615,139 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     expect(res.transposed_score.title).toBe("Songbook Track 2");
     expect(res.transposed_score.measures[0].time_signature).toEqual([3, 4]);
     expect(res.musicxml).toContain("<text>Some</text>");
+  });
+
+  it("preserves TAB syllable lyrics, all-X muted chucks, pickup bars, and mid-song 3/4 -> 4/4 meter changes", () => {
+    const score = parseGeminiScoreJson({
+      title: "Zombie Rhythm & Meter Test",
+      tempo_bpm: 84,
+      time_signature_num: 3,
+      time_signature_den: 4,
+      tuning: "standard",
+      capo: 0,
+      notes_source: "tab",
+      warnings: [],
+      measures: [
+        // Measure 1: 1.5-beat pickup bar in 3/4 with syllable lyrics
+        "0.5|E5|6:0,5:2|Is;0.5||6:0,5:2|it;0.5||6:0,5:2|my",
+        // Measure 2: includes an all-X muted chuck (0.5 beats) + hyphenated syllables + stray --
+        "0.5|E5|6:0,5:2|i-;0.5||6:X,5:X,4:X|;1||6:0,5:2|ma- --;1||6:0,5:2|gi-",
+        // Measure 3: mid-song meter change 3/4 -> 4/4
+        "ts:4/4;2|C|5:3,4:2,3:0|na-;2|G|6:3,3:0,1:3|tion",
+      ],
+    });
+
+    expect(score.measures).toHaveLength(3);
+
+    // Measure 1: 3 syllable beats totaling 1.5 beats (pickup)
+    expect(score.measures[0].time_signature).toEqual([3, 4]);
+    expect(score.measures[0].events.map((e) => e.notes[0].lyric)).toEqual(["Is", "it", "my"]);
+    expect(score.measures[0].events.reduce((s, e) => s + e.duration_beats, 0)).toBe(1.5);
+
+    // Measure 2: all-X muted beat at index 1 preserves its 0.5 beat duration as a rest
+    const m2 = score.measures[1].events;
+    expect(m2).toHaveLength(4);
+    expect(m2[1]).toMatchObject({
+      offset_beats: 0.5,
+      duration_beats: 0.5,
+      is_rest: true,
+      notes: [],
+    });
+    expect(m2.reduce((s, e) => s + e.duration_beats, 0)).toBe(3);
+
+    // Measure 3: time signature switches cleanly to 4/4
+    expect(score.measures[2].time_signature).toEqual([4, 4]);
+
+    // MusicXML export: pickup implicit="yes", <lyric> tags preserved, stray -- stripped, <time> change emitted
+    const transposed = transposeScoreLocal(score, getSkillPreset("intermediate"));
+    expect(transposed.musicxml).toContain(`<measure number="1" implicit="yes">`);
+    expect(transposed.musicxml).toContain(`<lyric number="1"><text>Is</text></lyric>`);
+    expect(transposed.musicxml).toContain(`<lyric number="1"><text>it</text></lyric>`);
+    expect(transposed.musicxml).toContain(`<lyric number="1"><text>my</text></lyric>`);
+    expect(transposed.musicxml).toContain(`<lyric number="1"><text>i-</text></lyric>`);
+    expect(transposed.musicxml).toContain(`<lyric number="1"><text>ma-</text></lyric>`);
+    expect(transposed.musicxml).not.toContain(`--`);
+    expect(transposed.musicxml).toContain(
+      `<attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes>`,
+    );
+  });
+
+  it("automatically splits >2 page PDF ranges into sequential 2-page chunks with groove continuity", async () => {
+    const chunkPayloads = [
+      {
+        title: "Five Page Epic",
+        tempo_bpm: 110,
+        time_signature_num: 4,
+        time_signature_den: 4,
+        tuning: "standard",
+        capo: 0,
+        notes_source: "tab",
+        warnings: ["Chunk 1 note"],
+        measures: ["4|G|6:3,3:0,1:3|One"],
+      },
+      {
+        title: "Five Page Epic",
+        tempo_bpm: 110,
+        time_signature_num: 4,
+        time_signature_den: 4,
+        tuning: "standard",
+        capo: 0,
+        notes_source: "tab",
+        warnings: [],
+        measures: ["4|C|5:3,4:2,3:0|Two"],
+      },
+      {
+        title: "Five Page Epic",
+        tempo_bpm: 110,
+        time_signature_num: 4,
+        time_signature_den: 4,
+        tuning: "standard",
+        capo: 0,
+        notes_source: "tab",
+        warnings: ["Final bar"],
+        measures: ["4|D|4:0,3:2,2:3|Three"],
+      },
+    ];
+
+    let idx = 0;
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      const payload = chunkPayloads[idx++];
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { finishReason: "STOP", content: { parts: [{ text: JSON.stringify(payload) }] } },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const rawCombined = await transcribeWithGemini({
+      file: makeFakePdfFile(256, "Epic.pdf"),
+      apiKey: "AIzaChunkTest",
+      model: "gemini-helium",
+      startPage: 1,
+      endPage: 5,
+    });
+
+    // 5 pages -> 3 sequential 2-page chunks: [1..2], [3..4], [5..5]
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const req1 = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
+    const req2 = JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body));
+    const req3 = JSON.parse(String((fetchMock.mock.calls[2] as [string, RequestInit])[1].body));
+
+    expect(req1.contents[0].parts[1].text).toContain("Pages 1–2 of 5");
+    expect(req2.contents[0].parts[1].text).toContain("Pages 3–4 of 5");
+    expect(req2.contents[0].parts[1].text).toContain("tempo_bpm=110");
+    expect(req2.contents[0].parts[1].text).toContain("time_signature=4/4");
+    expect(req3.contents[0].parts[1].text).toContain("Pages 5–5 of 5");
+
+    const score = parseGeminiScoreJson(rawCombined);
+    expect(score.measures.map((m) => m.number)).toEqual([1, 2, 3]);
+    expect(extractGeminiWarnings(rawCombined)).toEqual([
+      "Pages 1–2: Chunk 1 note",
+      "Pages 5–5: Final bar",
+    ]);
   });
 });

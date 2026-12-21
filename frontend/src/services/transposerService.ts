@@ -14,7 +14,7 @@ import {
 } from "../parsers/geminiScoreParser";
 import { inspectMidiBytes, parseMidiBytes } from "../parsers/midiParser";
 import {
-  extractScoreWithGemini,
+  transcribeWithGemini,
   type GeminiModelId,
 } from "./geminiVisionClient";
 import type {
@@ -250,7 +250,7 @@ export async function transposeBatchWithGemini(params: {
       .filter((s) => s.length > 0)
       .join(" ");
 
-    const rawScore = await extractScoreWithGemini({
+    const rawScore = await transcribeWithGemini({
       file,
       apiKey: params.apiKey,
       model: params.model,

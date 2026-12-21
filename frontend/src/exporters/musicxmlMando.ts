@@ -36,6 +36,11 @@ function escapeXml(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+function sanitizeLyricText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw.replace(/--+/g, "").replace(/\s+/g, " ").trim();
+}
+
 function midiToPitchParts(midi: number): [string, number, number] {
   const [step, alter] = PC_TO_STEP_ALTER[((midi % 12) + 12) % 12];
   const octave = Math.floor(midi / 12) - 1;
@@ -104,10 +109,10 @@ function renderRest(
 ): string {
   const [noteType, dotted] = durationToTypeAndDot(ticks / DIVISIONS);
   const dotXml = dotted ? "<dot/>" : "";
-  const lyricXml =
-    lyricText && lyricText.trim()
-      ? `<lyric number="1"><text>${escapeXml(lyricText.trim())}</text></lyric>`
-      : "";
+  const cleanLyric = sanitizeLyricText(lyricText);
+  const lyricXml = cleanLyric
+    ? `<lyric number="1"><text>${escapeXml(cleanLyric)}</text></lyric>`
+    : "";
   return `      <note><rest/><duration>${ticks}</duration><voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff>${lyricXml}</note>`;
 }
 
@@ -168,10 +173,10 @@ function renderPitchedNote(
   const notationsXml =
     notationInner.length > 0 ? `<notations>${notationInner.join("")}</notations>` : "";
 
-  const lyricXml =
-    !isChordMember && lyricText && lyricText.trim()
-      ? `<lyric number="1"><text>${escapeXml(lyricText.trim())}</text></lyric>`
-      : "";
+  const cleanLyric = !isChordMember ? sanitizeLyricText(lyricText) : "";
+  const lyricXml = cleanLyric
+    ? `<lyric number="1"><text>${escapeXml(cleanLyric)}</text></lyric>`
+    : "";
 
   return `      <note>${chordXml}<pitch><step>${step}</step>${alterXml}<octave>${octave}</octave></pitch><duration>${ticks}</duration>${tieXml}<voice>${voice}</voice><type>${noteType}</type>${dotXml}<staff>${staff}</staff>${notationsXml}${lyricXml}</note>`;
 }
@@ -183,6 +188,7 @@ function emitStaffEvents(
   staff: number,
   includeHarmony: boolean,
   includeTabTechnical: boolean,
+  isPickupBar = false,
 ): [string[], number] {
   const lines: string[] = [];
   let cursorTicks = 0;
@@ -261,7 +267,7 @@ function emitStaffEvents(
     cursorTicks += evTicks;
   }
 
-  if (cursorTicks < measureTicks) {
+  if (cursorTicks < measureTicks && !(isPickupBar && cursorTicks > 0)) {
     lines.push(renderRest(measureTicks - cursorTicks, voice, staff));
     cursorTicks = measureTicks;
   }
@@ -300,7 +306,19 @@ export function exportMusicxmlMandolin(score: TransposedScore): string {
   let prevTs: [number, number] | null = null;
 
   score.measures.forEach((measure, idx) => {
-    out.push(`    <measure number="${measure.number}">`);
+    const beatsInBar = measure.time_signature[0] * (4.0 / measure.time_signature[1]);
+    const measureTicks = beatsToTicks(beatsInBar);
+    const barContentTicks = measure.events.reduce(
+      (maxEnd, ev) => Math.max(maxEnd, Math.round((ev.offset_beats + ev.duration_beats) * DIVISIONS)),
+      0,
+    );
+    const isPickupBar = idx === 0 && measure.events.length > 0 && barContentTicks > 0 && barContentTicks < measureTicks;
+
+    out.push(
+      isPickupBar
+        ? `    <measure number="${measure.number}" implicit="yes">`
+        : `    <measure number="${measure.number}">`,
+    );
     if (idx === 0) {
       out.push(
         `      <attributes>`,
@@ -339,9 +357,6 @@ export function exportMusicxmlMandolin(score: TransposedScore): string {
       );
     }
 
-    const beatsInBar = measure.time_signature[0] * (4.0 / measure.time_signature[1]);
-    const measureTicks = beatsToTicks(beatsInBar);
-
     const [staff1Lines, staff1Ticks] = emitStaffEvents(
       measure.events,
       measureTicks,
@@ -349,11 +364,20 @@ export function exportMusicxmlMandolin(score: TransposedScore): string {
       1,
       true,
       false,
+      isPickupBar,
     );
     out.push(...staff1Lines);
     out.push(`      <backup><duration>${staff1Ticks}</duration></backup>`);
 
-    const [staff2Lines] = emitStaffEvents(measure.events, measureTicks, 2, 2, false, true);
+    const [staff2Lines] = emitStaffEvents(
+      measure.events,
+      measureTicks,
+      2,
+      2,
+      false,
+      true,
+      isPickupBar,
+    );
     out.push(...staff2Lines);
     out.push(`    </measure>`);
   });

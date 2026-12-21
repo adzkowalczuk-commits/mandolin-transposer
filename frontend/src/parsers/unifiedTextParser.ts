@@ -48,7 +48,8 @@ const TITLE_RE = /^\s*(?:title\s*:\s*|\{(?:title|t)\s*:\s*)(.+?)\}?\s*$/i;
 const ARTIST_RE = /^\s*(?:artist\s*:\s*|\{(?:artist|subtitle|st|a)\s*:\s*)(.+?)\}?\s*$/i;
 const CAPO_RE = /\bcapo(?:\s*[:=]|\s+on)?\s*(\d{1,2})\b/i;
 const TEMPO_RE = /\b(?:tempo|bpm)\s*[:=]?\s*(\d{2,3})\b/i;
-const TIME_SIG_RE = /^\s*(?:(?:time(?:\s*signature)?|meter)\s*[:=]?\s*|\{time\s*:\s*)?(2|3|4)\s*\/\s*(4)\s*\}?\s*$/i;
+const TIME_SIG_RE =
+  /^\s*(?:(?:time(?:\s*signature)?|meter)\s*[:=]?\s*|\{time\s*:\s*)?(?:(2|3|4)\s*\/\s*(4)|(6)\s*\/\s*(8))\s*\}?\s*$/i;
 const TUNING_LINE_RE = /^\s*tuning\s*[:=]?\s*(.+?)\s*$/i;
 const INLINE_CHORDPRO_BRACKET_RE = /\[([^\]]+)\]/g;
 const NO_CHORD_GRID_RE = /^(?:tacet|n\.?c\.?|no\s+chord)$/i;
@@ -56,6 +57,11 @@ const STANDALONE_SECTION_RE =
   /^\s*(?:\[[^\]]+\]|(?:intro|verse|pre-?chorus|chorus|bridge|outro|solo|interlude|refrain|coda|instrumental|tag|ending)(?:\s+\d+)?(?:\s*\([^)]*\))?\s*:?)\s*$/i;
 
 const DEFAULT_BALLAD_TEMPO_BPM = 80;
+
+function parseTimeSigMatch(m: RegExpExecArray): [number, number] {
+  if (m[1] && m[2]) return [Number(m[1]), Number(m[2])];
+  return [Number(m[3]), Number(m[4])];
+}
 
 function cleanHeaderTitle(raw: string): string {
   let cleaned = raw.trim();
@@ -500,7 +506,7 @@ export function parseUnifiedText(
     }
     const mTs = TIME_SIG_RE.exec(trimmed);
     if (mTs) {
-      detectedTimeSig = [Number(mTs[1]), Number(mTs[2])];
+      detectedTimeSig = parseTimeSigMatch(mTs);
     }
     if (uiCapo === 0) {
       const mCapo = CAPO_RE.exec(trimmed);
