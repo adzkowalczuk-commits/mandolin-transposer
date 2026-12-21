@@ -259,6 +259,12 @@ export async function transposeBatchWithGemini(params: {
       endPage: totalPages === 1 ? params.endPage : undefined,
       formatHint: params.formatHint,
       signal: params.signal,
+      onChunkProgress:
+        totalPages === 1
+          ? (chunkStart, _chunkEnd, totalEnd) => {
+              params.onProgress?.(chunkStart, totalEnd, file.name);
+            }
+          : undefined,
     });
 
     const fallbackTitle = file.name.replace(/\.[^.]+$/, "") || "Scanned Guitar Score";

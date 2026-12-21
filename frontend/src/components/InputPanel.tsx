@@ -86,6 +86,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   // Gemini Vision PDF / Sheet Scan state (single PDF or multiple sorted images)
   const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [pdfSongbookEntries, setPdfSongbookEntries] = useState<SongEntry[]>([]);
+  const [singlePdfEntry, setSinglePdfEntry] = useState<SongEntry | null>(null);
   const [isIndexingPdf, setIsIndexingPdf] = useState<boolean>(false);
   const [isDraggingScan, setIsDraggingScan] = useState<boolean>(false);
   const [geminiApiKey, setGeminiApiKey] = useState<string>(() => getSavedGeminiApiKey());
@@ -229,12 +230,15 @@ export const InputPanel: React.FC<InputPanelProps> = ({
         apiKey: savedKey,
         model: geminiModel,
         scanHint: scanHint.trim() || undefined,
+        startPage: scanFiles.length === 1 ? singlePdfEntry?.startPage : undefined,
+        endPage: scanFiles.length === 1 ? singlePdfEntry?.endPage : undefined,
+        formatHint: scanFiles.length === 1 ? singlePdfEntry?.detectedFormat : undefined,
         config,
         signal: controller.signal,
         onProgress: (pageIdx, total, name) => {
           setScanProgressText(
             total > 1
-              ? `Reading page ${pageIdx} of ${total} (${name}) with ${geminiModel}...`
+              ? `Reading Page ${pageIdx} of ${total} (${name}) with ${geminiModel}...`
               : `Reading ${name} with ${geminiModel}...`,
           );
         },
@@ -312,6 +316,7 @@ export const InputPanel: React.FC<InputPanelProps> = ({
     const selected = normalizeSelectedScanFiles(fileList);
     setScanFiles(selected);
     setPdfSongbookEntries([]);
+    setSinglePdfEntry(null);
     setOmrJob(null);
     onError(null);
 
@@ -327,6 +332,8 @@ export const InputPanel: React.FC<InputPanelProps> = ({
         });
         if (entries.length >= 2) {
           setPdfSongbookEntries(entries);
+        } else if (entries.length === 1) {
+          setSinglePdfEntry(entries[0]);
         }
       } catch {
         // Proceed with single-song PDF workflow on index error

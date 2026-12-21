@@ -218,11 +218,35 @@ function detectPdfPageFormat(pageText: string): DetectedMusicFormat {
   return "single_staff";
 }
 
+const PRINT_TIMESTAMP_RE =
+  /^\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?\b/i;
+const PRINT_UG_HEADER_RE = /@\s*ultimate-?guitar\.com\b/i;
+const PRINT_URL_RE = /^https?:\/\/\S+$/i;
+const PRINT_PAGE_COUNTER_RE = /^(?:page\s*)?\d+\s*(?:\/|of)\s*\d+$/i;
+
+/**
+ * Strip repeated browser print-to-PDF running headers and footers
+ * (timestamps, Ultimate-Guitar.Com headers, URLs, and 1/5 / 2/5 page counters)
+ * before running song boundary detection.
+ */
+export function stripPrintRunningHeaders(pageLines: string[]): string[] {
+  return pageLines
+    .map((l) => l.trim())
+    .filter((line) => {
+      if (!line) return false;
+      if (PRINT_TIMESTAMP_RE.test(line)) return false;
+      if (PRINT_UG_HEADER_RE.test(line)) return false;
+      if (PRINT_URL_RE.test(line)) return false;
+      if (PRINT_PAGE_COUNTER_RE.test(line)) return false;
+      return true;
+    });
+}
+
 function looksLikePdfSongStartPage(
   pageLines: string[],
   prevTitle: string,
 ): { title: string; artist: string | null } | null {
-  const nonEmpty = pageLines.map((l) => l.trim()).filter((l) => l.length > 0);
+  const nonEmpty = stripPrintRunningHeaders(pageLines);
   if (nonEmpty.length === 0) return null;
 
   const topLines = nonEmpty.slice(0, 6);
@@ -257,6 +281,70 @@ function looksLikePdfSongStartPage(
 
   if (!titleCandidate) return null;
   return { title: titleCandidate, artist: artistCandidate };
+}
+
+/**
+ * Pure helper that classifies an array of extracted PDF page texts into 1 or more SongEntry
+ * records after stripping browser print-to-PDF running headers and footers.
+ */
+export function indexPdfPagesText(pageTexts: string[], defaultTitle: string): SongEntry[] {
+  const numPages = Math.max(1, pageTexts.length);
+  const cleanedPages = pageTexts.map((t) => stripPrintRunningHeaders(t.split(/\r?\n/)));
+  const totalExtractedChars = cleanedPages.reduce(
+    (sum, lines) => sum + lines.join("\n").trim().length,
+    0,
+  );
+
+  if (numPages >= 2 && totalExtractedChars >= 40) {
+    const starts: { startPage: number; title: string; artist: string | null }[] = [];
+    for (let p = 0; p < numPages; p++) {
+      const prevTitle = starts.length > 0 ? starts[starts.length - 1].title : "";
+      const detected = looksLikePdfSongStartPage(cleanedPages[p], prevTitle);
+      if (detected) {
+        // Never treat a page repeating the same song title as a brand-new song
+        if (
+          starts.length > 0 &&
+          detected.title.toLowerCase() === starts[starts.length - 1].title.toLowerCase()
+        ) {
+          continue;
+        }
+        starts.push({ startPage: p + 1, title: detected.title, artist: detected.artist });
+      }
+    }
+    if (starts.length >= 2) {
+      return starts.map((s, idx): SongEntry => {
+        const endPage = idx + 1 < starts.length ? starts[idx + 1].startPage - 1 : numPages;
+        const sliceText = cleanedPages
+          .slice(s.startPage - 1, endPage)
+          .map((l) => l.join("\n"))
+          .join("\n");
+        return {
+          id: `pdf-song-${idx + 1}`,
+          index: idx,
+          title: s.title,
+          artist: s.artist,
+          startPage: s.startPage,
+          endPage: Math.max(s.startPage, endPage),
+          rawTextSlice: null,
+          detectedFormat: detectPdfPageFormat(sliceText),
+        };
+      });
+    }
+  }
+
+  const fullText = cleanedPages.map((l) => l.join("\n")).join("\n");
+  return [
+    {
+      id: "pdf-song-1",
+      index: 0,
+      title: defaultTitle,
+      artist: null,
+      startPage: 1,
+      endPage: numPages,
+      rawTextSlice: null,
+      detectedFormat: detectPdfPageFormat(fullText),
+    },
+  ];
 }
 
 export interface IndexPdfSongbookOptions {
@@ -396,46 +484,5 @@ export async function indexPdfSongbook(
   }
 
   // 3. Heuristic page-by-page song boundary detection from embedded PDF text
-  if (numPages >= 2 && totalExtractedChars >= 40) {
-    const starts: { startPage: number; title: string; artist: string | null }[] = [];
-    for (let p = 0; p < numPages; p++) {
-      const pageLines = pageTexts[p].split(/\r?\n/);
-      const prevTitle = starts.length > 0 ? starts[starts.length - 1].title : "";
-      const detected = looksLikePdfSongStartPage(pageLines, prevTitle);
-      if (detected) {
-        starts.push({ startPage: p + 1, title: detected.title, artist: detected.artist });
-      }
-    }
-    if (starts.length >= 2) {
-      return starts.map((s, idx): SongEntry => {
-        const endPage = idx + 1 < starts.length ? starts[idx + 1].startPage - 1 : numPages;
-        const sliceText = pageTexts.slice(s.startPage - 1, endPage).join("\n");
-        return {
-          id: `pdf-song-${idx + 1}`,
-          index: idx,
-          title: s.title,
-          artist: s.artist,
-          startPage: s.startPage,
-          endPage: Math.max(s.startPage, endPage),
-          rawTextSlice: null,
-          detectedFormat: detectPdfPageFormat(sliceText),
-        };
-      });
-    }
-  }
-
-  // Single-song PDF
-  const fullText = pageTexts.join("\n");
-  return [
-    {
-      id: "pdf-song-1",
-      index: 0,
-      title: defaultTitle,
-      artist: null,
-      startPage: 1,
-      endPage: numPages,
-      rawTextSlice: null,
-      detectedFormat: detectPdfPageFormat(fullText),
-    },
-  ];
+  return indexPdfPagesText(pageTexts, defaultTitle);
 }

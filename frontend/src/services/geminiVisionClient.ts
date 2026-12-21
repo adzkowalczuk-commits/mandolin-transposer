@@ -174,6 +174,7 @@ interface PromptOptions {
   formatHint?: DetectedMusicFormat | string;
   priorChunkContext?: {
     tempo_bpm?: number | null;
+    key_signature?: string | null;
     time_signature_num?: number;
     time_signature_den?: number;
     tuning?: string;
@@ -196,7 +197,8 @@ function buildExtractionPrompt(opts: PromptOptions = {}): string {
     "",
     "Universal 4-Slot Beat Contract (`<duration>|<chord>|<notes>|<lyric>`):",
     "1. Output `measures` as an array of compact strings (one string per measure, in chronological order starting at measure 1).",
-    "2. EVERY beat—including 6-string TAB, standard notation, chord-only beats, muted `X` chucks, and rests—MUST use the 4-slot format `<duration>|<chord>|<notes>|<lyric>` separated by semicolons (`;`):",
+    "2. Transcribe EVERY numbered measure on the page individually in exact bar order—NEVER merge, skip, or summarize repeated riff bars, and include every syllable printed beneath the TAB stems across the entire page.",
+    "3. EVERY beat—including 6-string TAB, standard notation, chord-only beats, muted `X` chucks, and rests—MUST use the 4-slot format `<duration>|<chord>|<notes>|<lyric>` separated by semicolons (`;`):",
     "   - `<duration>`: beat length as a decimal number (`1`, `0.5`, `1.5`, `2`, `0.25`, `4`).",
     "   - `<chord>`: chord symbol on that beat (e.g. `G`, `E5`, `Em7`, `C/G`, `N.C.`), or empty between pipes (`||`).",
     "   - `<notes>`: `R` for a rest OR for a chord-only beat realized from `<chord>`; OR comma-separated `<string1to6>:<fret><optTech>` for guitar TAB (string 1 = highest E4, string 6 = lowest E2; use `<string>:X` for muted dead-note rhythmic chucks like `6:X,5:X,4:X`; optional suffix: `h`=hammer_on, `p`=pull_off, `s`=slide, `b`=bend); OR comma-separated `m<midi>` for standard staff / vocal melody notation (sounding MIDI pitch, e.g. `m55,m62`).",
@@ -211,9 +213,15 @@ function buildExtractionPrompt(opts: PromptOptions = {}): string {
 
   if (opts.startPage !== undefined && opts.endPage !== undefined) {
     const ofTotal = opts.totalPages ? ` of ${opts.totalPages}` : "";
-    base.push(
-      `Page Range Restriction: Transcribe ONLY Pages ${opts.startPage}–${opts.endPage}${ofTotal} of the attached PDF. Ignore all other pages.`,
-    );
+    if (opts.startPage === opts.endPage) {
+      base.push(
+        `Page Range Restriction: Transcribe ONLY Page ${opts.startPage}${ofTotal} of the attached PDF. Ignore all other pages.`,
+      );
+    } else {
+      base.push(
+        `Page Range Restriction: Transcribe ONLY Pages ${opts.startPage}–${opts.endPage}${ofTotal} of the attached PDF. Ignore all other pages.`,
+      );
+    }
   } else if (opts.startPage !== undefined) {
     base.push(`Page Range Restriction: Start transcribing at page ${opts.startPage}.`);
   }
@@ -222,6 +230,7 @@ function buildExtractionPrompt(opts: PromptOptions = {}): string {
     const ctx = opts.priorChunkContext;
     const parts: string[] = [];
     if (ctx.tempo_bpm) parts.push(`tempo_bpm=${ctx.tempo_bpm}`);
+    if (ctx.key_signature) parts.push(`key_signature=${ctx.key_signature}`);
     if (ctx.time_signature_num && ctx.time_signature_den) {
       parts.push(`time_signature=${ctx.time_signature_num}/${ctx.time_signature_den}`);
     }
@@ -497,6 +506,11 @@ export async function extractScoreWithGemini(
     );
   }
 
+  const isSinglePageChunk =
+    params.startPage !== undefined &&
+    params.endPage !== undefined &&
+    params.startPage === params.endPage;
+
   try {
     const parsed: unknown = JSON.parse(rawText);
     if (
@@ -509,16 +523,25 @@ export async function extractScoreWithGemini(
       const existingWarnings = Array.isArray(obj.warnings)
         ? obj.warnings.filter((w): w is string => typeof w === "string")
         : [];
-      obj.warnings = [
-        ...existingWarnings,
-        `Output reached token limit; recovered the first ${obj.measures.length} complete measures`,
-      ];
+      const truncMsg = isSinglePageChunk
+        ? `Page ${params.startPage} hit output token limit; partial bars recovered`
+        : `Output reached token limit; recovered the first ${obj.measures.length} complete measures`;
+      obj.warnings = [...existingWarnings, truncMsg];
     }
     return parsed;
   } catch {
     // Graceful partial-truncation recovery
     const recovered = recoverTruncatedGeminiJson(rawText);
     if (recovered !== null) {
+      if (isSinglePageChunk && candidate?.finishReason === "MAX_TOKENS") {
+        const existing = Array.isArray(recovered.warnings)
+          ? recovered.warnings.filter((w): w is string => typeof w === "string")
+          : [];
+        recovered.warnings = [
+          `Page ${params.startPage} hit output token limit; partial bars recovered`,
+          ...existing,
+        ];
+      }
       return recovered;
     }
 
@@ -539,9 +562,9 @@ export interface TranscribeWithGeminiParams extends ExtractWithGeminiParams {
 
 /**
  * High-level Gemini Vision transcription helper.
- * Whenever a PDF page range spans more than 2 pages (endPage - startPage + 1 > 2),
- * automatically splits into sequential 2-page chunks passing prior tempo/meter/tuning
- * context, concatenating measures continuously and merging warnings.
+ * Whenever a PDF page range spans more than 1 page (endPage - startPage + 1 > 1),
+ * automatically splits into sequential 1-page chunks ("Page X of Y") passing prior
+ * tempo/key/meter/tuning context, concatenating measures continuously and merging warnings.
  */
 export async function transcribeWithGemini(
   params: TranscribeWithGeminiParams,
@@ -552,7 +575,7 @@ export async function transcribeWithGemini(
   if (
     effectiveStart === undefined ||
     effectiveEnd === undefined ||
-    effectiveEnd - effectiveStart + 1 <= 2
+    effectiveEnd - effectiveStart + 1 <= 1
   ) {
     return extractScoreWithGemini(params);
   }
@@ -563,14 +586,13 @@ export async function transcribeWithGemini(
   let baseObj: Record<string, unknown> | null = null;
   let priorChunkContext: PromptOptions["priorChunkContext"];
 
-  for (let p = effectiveStart; p <= effectiveEnd; p += 2) {
-    const chunkEnd = Math.min(p + 1, effectiveEnd);
-    params.onChunkProgress?.(p, chunkEnd, effectiveEnd);
+  for (let p = effectiveStart; p <= effectiveEnd; p += 1) {
+    params.onChunkProgress?.(p, p, effectiveEnd);
 
     const chunkRaw = await extractScoreWithGemini({
       ...params,
       startPage: p,
-      endPage: chunkEnd,
+      endPage: p,
       totalPages: params.totalPages ?? effectiveEnd,
       priorChunkContext,
     });
@@ -586,13 +608,18 @@ export async function transcribeWithGemini(
       if (Array.isArray(obj.warnings)) {
         for (const w of obj.warnings) {
           if (typeof w === "string" && w.trim()) {
-            combinedWarnings.push(`Pages ${p}–${chunkEnd}: ${w.trim()}`);
+            const trimmed = w.trim();
+            combinedWarnings.push(
+              trimmed.startsWith(`Page ${p}`) ? trimmed : `Page ${p}: ${trimmed}`,
+            );
           }
         }
       }
       const prevCtx: NonNullable<PromptOptions["priorChunkContext"]> = priorChunkContext ?? {};
       priorChunkContext = {
         tempo_bpm: typeof obj.tempo_bpm === "number" ? obj.tempo_bpm : prevCtx.tempo_bpm,
+        key_signature:
+          typeof obj.key_signature === "string" ? obj.key_signature : prevCtx.key_signature,
         time_signature_num:
           typeof obj.time_signature_num === "number"
             ? obj.time_signature_num
@@ -610,7 +637,7 @@ export async function transcribeWithGemini(
   if (!baseObj) {
     throw new GeminiVisionError(
       "TRUNCATED_JSON",
-      `Failed to transcribe ${totalRangePages}-page PDF across 2-page chunks.`,
+      `Failed to transcribe ${totalRangePages}-page PDF across 1-page chunks.`,
     );
   }
 

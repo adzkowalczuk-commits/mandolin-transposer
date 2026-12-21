@@ -18,6 +18,7 @@ import {
   GeminiScoreParseError,
   parseGeminiScoreJson,
 } from "./geminiScoreParser";
+import { indexPdfPagesText, stripPrintRunningHeaders } from "./songbookIndexer";
 
 const SAMPLE_COMPACT_TAB_JSON = {
   title: "Brown Eyed Girl",
@@ -607,7 +608,8 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const reqBody = JSON.parse(String(init.body));
     const promptText: string = reqBody.contents[0].parts[1].text;
-    expect(promptText).toContain("Pages 4–5 of 6");
+    expect(promptText).toContain("Page 4 of 6");
+    expect(promptText).toContain("Transcribe EVERY numbered measure on the page individually");
     expect(promptText).toContain("pvg_grand_staff");
     expect(promptText).toContain("PVG 3-Staff Grand Staff");
     expect(promptText).toContain("Dual-Staff Guitar Notation + TAB");
@@ -672,50 +674,90 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     );
   });
 
-  it("automatically splits >2 page PDF ranges into sequential 2-page chunks with groove continuity", async () => {
+  it("splits multi-page PDFs into 1-page chunks preserving continuous bar numbering, lyrics, and MAX_TOKENS page warnings", async () => {
     const chunkPayloads = [
       {
-        title: "Five Page Epic",
-        tempo_bpm: 110,
-        time_signature_num: 4,
-        time_signature_den: 4,
-        tuning: "standard",
-        capo: 0,
-        notes_source: "tab",
-        warnings: ["Chunk 1 note"],
-        measures: ["4|G|6:3,3:0,1:3|One"],
+        finishReason: "STOP",
+        body: {
+          title: "Five Page Official TAB",
+          tempo_bpm: 84,
+          time_signature_num: 4,
+          time_signature_den: 4,
+          tuning: "standard",
+          capo: 0,
+          notes_source: "tab",
+          warnings: [],
+          measures: ["2|Em|6:0,5:2|An-;2||6:0,5:2|o-", "4|Em|6:0,5:2|ther"],
+        },
       },
       {
-        title: "Five Page Epic",
-        tempo_bpm: 110,
-        time_signature_num: 4,
-        time_signature_den: 4,
-        tuning: "standard",
-        capo: 0,
-        notes_source: "tab",
-        warnings: [],
-        measures: ["4|C|5:3,4:2,3:0|Two"],
+        finishReason: "STOP",
+        body: {
+          title: "Five Page Official TAB",
+          tempo_bpm: 84,
+          time_signature_num: 4,
+          time_signature_den: 4,
+          tuning: "standard",
+          capo: 0,
+          notes_source: "tab",
+          warnings: [],
+          measures: ["4|C|5:3,4:2,3:0|head"],
+        },
       },
       {
-        title: "Five Page Epic",
-        tempo_bpm: 110,
-        time_signature_num: 4,
-        time_signature_den: 4,
-        tuning: "standard",
-        capo: 0,
-        notes_source: "tab",
-        warnings: ["Final bar"],
-        measures: ["4|D|4:0,3:2,2:3|Three"],
+        finishReason: "MAX_TOKENS",
+        body: {
+          title: "Five Page Official TAB",
+          tempo_bpm: 84,
+          time_signature_num: 4,
+          time_signature_den: 4,
+          tuning: "standard",
+          capo: 0,
+          notes_source: "tab",
+          warnings: [],
+          measures: ["4|G|6:3,3:0,1:3|hangs"],
+        },
+      },
+      {
+        finishReason: "STOP",
+        body: {
+          title: "Five Page Official TAB",
+          tempo_bpm: 84,
+          time_signature_num: 4,
+          time_signature_den: 4,
+          tuning: "standard",
+          capo: 0,
+          notes_source: "tab",
+          warnings: [],
+          measures: ["4|D|4:0,3:2,2:3|low-"],
+        },
+      },
+      {
+        finishReason: "STOP",
+        body: {
+          title: "Five Page Official TAB",
+          tempo_bpm: 84,
+          time_signature_num: 4,
+          time_signature_den: 4,
+          tuning: "standard",
+          capo: 0,
+          notes_source: "tab",
+          warnings: [],
+          measures: ["4|Em|6:0,5:2|ly"],
+        },
       },
     ];
 
     let idx = 0;
     const fetchMock = vi.fn().mockImplementation(async () => {
-      const payload = chunkPayloads[idx++];
+      const item = chunkPayloads[idx++];
       return new Response(
         JSON.stringify({
           candidates: [
-            { finishReason: "STOP", content: { parts: [{ text: JSON.stringify(payload) }] } },
+            {
+              finishReason: item.finishReason,
+              content: { parts: [{ text: JSON.stringify(item.body) }] },
+            },
           ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -724,30 +766,60 @@ describe("geminiVisionClient.ts & graceful MAX_TOKENS recovery", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const rawCombined = await transcribeWithGemini({
-      file: makeFakePdfFile(256, "Epic.pdf"),
+      file: makeFakePdfFile(256, "Zombie_5p.pdf"),
       apiKey: "AIzaChunkTest",
       model: "gemini-helium",
       startPage: 1,
       endPage: 5,
     });
 
-    // 5 pages -> 3 sequential 2-page chunks: [1..2], [3..4], [5..5]
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // 5 pages -> 5 sequential 1-page chunks: Page 1..5 of 5
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     const req1 = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
     const req2 = JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body));
-    const req3 = JSON.parse(String((fetchMock.mock.calls[2] as [string, RequestInit])[1].body));
+    const req5 = JSON.parse(String((fetchMock.mock.calls[4] as [string, RequestInit])[1].body));
 
-    expect(req1.contents[0].parts[1].text).toContain("Pages 1–2 of 5");
-    expect(req2.contents[0].parts[1].text).toContain("Pages 3–4 of 5");
-    expect(req2.contents[0].parts[1].text).toContain("tempo_bpm=110");
+    expect(req1.generationConfig.maxOutputTokens).toBe(65536);
+    expect(req1.contents[0].parts[1].text).toContain("Page 1 of 5");
+    expect(req2.contents[0].parts[1].text).toContain("Page 2 of 5");
+    expect(req2.contents[0].parts[1].text).toContain("tempo_bpm=84");
     expect(req2.contents[0].parts[1].text).toContain("time_signature=4/4");
-    expect(req3.contents[0].parts[1].text).toContain("Pages 5–5 of 5");
+    expect(req5.contents[0].parts[1].text).toContain("Page 5 of 5");
 
     const score = parseGeminiScoreJson(rawCombined);
-    expect(score.measures.map((m) => m.number)).toEqual([1, 2, 3]);
-    expect(extractGeminiWarnings(rawCombined)).toEqual([
-      "Pages 1–2: Chunk 1 note",
-      "Pages 5–5: Final bar",
+    // 2 + 1 + 1 + 1 + 1 = 6 continuous measures numbered 1..6 with lyrics intact across pages
+    expect(score.measures.map((m) => m.number)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(score.measures.map((m) => m.events[0].lyric)).toEqual([
+      "An-",
+      "ther",
+      "head",
+      "hangs",
+      "low-",
+      "ly",
     ]);
+    expect(extractGeminiWarnings(rawCombined)).toContain(
+      "Page 3 hit output token limit; partial bars recovered",
+    );
+  });
+
+  it("strips Ultimate Guitar browser print-to-PDF running headers so a 5-page TAB stays 1 continuous song", () => {
+    const ugPages = [1, 2, 3, 4, 5].map((p) =>
+      [
+        "21/12/2026, 14:30",
+        "Zombie Official Tab by The Cranberries @ Ultimate-Guitar.Com",
+        p === 1 ? "Intro:" : `Measure ${p * 12}`,
+        "e|---0---0---0---0---|",
+        "https://tabs.ultimate-guitar.com/tab/the-cranberries/zombie-official-1934581",
+        `${p}/5`,
+      ].join("\n"),
+    );
+
+    const strippedPage2 = stripPrintRunningHeaders(ugPages[1].split("\n"));
+    expect(strippedPage2).toEqual(["Measure 24", "e|---0---0---0---0---|"]);
+
+    const entries = indexPdfPagesText(ugPages, "Zombie Official Tab");
+    expect(entries).toHaveLength(1);
+    expect(entries[0].startPage).toBe(1);
+    expect(entries[0].endPage).toBe(5);
   });
 });
